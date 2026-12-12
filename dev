@@ -2,17 +2,8 @@
 set -eo pipefail
 cd "$(dirname "$0")"
 source ./env.sh
-case "${1:-check}" in
-  test|check)
-    mkdir -p build/tests
-    javac --release 17 -d build/tests src/app/shielddns/{DnsPacketCodec,DnsCache,DomainRules,InputChecks,DomainCatalog,FilterData,PackedDomains,ListSync}.java tests/DnsTest.java tests/FilterTest.java tests/SyncTest.java
-    java -ea -cp build/tests app.shielddns.DnsTest
-    java -ea -cp build/tests app.shielddns.FilterTest
-    java -ea -cp build/tests app.shielddns.SyncTest
-    if [[ $1 == test ]]; then exit; fi
-    ;;
-  build) ;;
+case "${1:-build}" in
+  build|check) exec python3 tools/build.py ;;
   devices) exec adb devices -l ;;
-  *) echo "Usage: ./dev [test|build|check|devices]" >&2; exit 2 ;;
+  *) echo "Usage: ./dev [build|check|devices]" >&2; exit 2 ;;
 esac
-python3 tools/build.py

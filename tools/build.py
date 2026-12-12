@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds, signs (v2/v3), verifies, and packages ShieldDNS v2.6.0 Android APK."""
+"""Builds, signs (v2/v3), verifies, and packages ShieldDNS v2.4.0 Android APK."""
 import os
 import shutil
 import struct
@@ -20,7 +20,7 @@ APKSIGNER = BUILD_TOOLS / "apksigner"
 
 BUILD_DIR = ROOT / "build"
 KEYSTORE = ROOT / "debug.jks"
-APK_NAME = "ShieldDNS-2.6.0-debug.apk"
+APK_NAME = "ShieldDNS-2.4.0-debug.apk"
 OUTPUT_DIR = BUILD_DIR / "outputs"
 
 
@@ -114,7 +114,6 @@ def main():
     res_apk = BUILD_DIR / "res.apk"
     run([
         AAPT2, "link",
-        "-A", ROOT / "assets",
         "-o", res_apk,
         "-I", PLATFORM_JAR,
         "--manifest", ROOT / "AndroidManifest.xml",
@@ -165,8 +164,8 @@ def main():
     run([APKSIGNER, "verify", "--verbose", final_apk])
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    apk_zip = OUTPUT_DIR / "ShieldDNS-2.6.0-debug.apk.zip"
-    src_zip = OUTPUT_DIR / "ShieldDNS-2.6.0-source.zip"
+    apk_zip = OUTPUT_DIR / "ShieldDNS-2.4.0-debug.apk.zip"
+    src_zip = OUTPUT_DIR / "ShieldDNS-2.4.0-source.zip"
 
     with zipfile.ZipFile(apk_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.write(final_apk, APK_NAME)
@@ -178,7 +177,7 @@ def main():
             rel = p.relative_to(ROOT)
             if rel.parts[0] not in {"src","res","assets","tests","tools","README.md","AndroidManifest.xml","dev","env.sh",".gitignore","docs"} or p.suffix in {".jks",".keystore",".pyc"}:
                 continue
-            zf.write(p, f"ShieldDNS-2.6.0-source/{rel.as_posix()}")
+            zf.write(p, f"ShieldDNS-2.4.0-source/{rel.as_posix()}")
 
     print(f"\nSUCCESS: {final_apk} ({final_apk.stat().st_size:,} bytes)")
     print(f"APK ZIP: {apk_zip} ({apk_zip.stat().st_size:,} bytes)")

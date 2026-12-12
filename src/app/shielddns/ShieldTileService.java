@@ -25,15 +25,10 @@ public final class ShieldTileService extends TileService {
             startService(stop);
         } else {
             Intent prep = VpnService.prepare(this);
-            if (prep != null || !SettingsStore.isDisclosureAccepted(this)) {
+            if (prep != null) {
                 Intent open = new Intent(this, MainActivity.class);
                 open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                if (android.os.Build.VERSION.SDK_INT >= 34) {
-                    startActivityAndCollapse(android.app.PendingIntent.getActivity(this, 0, open,
-                            android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT));
-                } else {
-                    startActivityAndCollapse(open);
-                }
+                startActivityAndCollapse(open);
             } else {
                 Intent start = new Intent(this, DnsVpnService.class);
                 start.setAction(DnsVpnService.ACTION_START);

@@ -1,23 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#000000</item>
-        <item name="android:statusBarColor">#000000</item>
-        <item name="android:navigationBarColor">#000000</item>
-        <item name="android:colorPrimary">#141414</item>
-        <item name="android:colorAccent">#F5F5F5</item>
-        <item name="android:colorControlActivated">#F5F5F5</item>
-        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:windowBackground">#090D14</item>
+        <item name="android:statusBarColor">#090D14</item>
+        <item name="android:navigationBarColor">#0E141F</item>
+        <item name="android:colorPrimary">#10B981</item>
+        <item name="android:colorAccent">#10B981</item>
     </style>
-    <style name="DayTheme" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">#FFFFFF</item>
-        <item name="android:windowLightStatusBar">true</item>
-        <item name="android:statusBarColor">#FFFFFF</item>
-        <item name="android:navigationBarColor">#111111</item>
-        <item name="android:colorPrimary">#FAFAFA</item>
-        <item name="android:colorAccent">#111111</item>
-        <item name="android:colorControlActivated">#111111</item>
-        <item name="android:fontFamily">sans-serif</item>
-    </style>
-    <color name="launcher_black">#000000</color>
 </resources>
