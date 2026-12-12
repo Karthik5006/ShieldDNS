@@ -77,7 +77,7 @@ public final class DnsPacketCodec {
             }
             pos += labelLen;
         }
-        return sb.toString().toLowerCase();
+        return sb.toString().toLowerCase(java.util.Locale.ROOT);
     }
 
     /**
