@@ -1,0 +1,9 @@
+ShieldDNS domain list data (filters.bin)
+Adapted from EasyList and EasyPrivacy by The EasyList authors (https://easylist.to/).
+https://easylist.to/easylist/easylist.txt (version 202612170846)
+https://easylist.to/easylist/easyprivacy.txt (version 202612170837)
+Changes by ShieldDNS: extracted unconditional hostname rules, excluded shared
+services and exception conflicts, deduplicated and packaged the two lists.
+The adapted list data, including updates, is available under Creative Commons
+Attribution-ShareAlike 3.0 Unported https://creativecommons.org/licenses/by-sa/3.0/
+Upstream licensing: https://easylist.to/pages/licence.html

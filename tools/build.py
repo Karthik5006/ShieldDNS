@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Builds, signs (v2/v3), verifies, and packages ShieldDNS v2.4.0 Android APK."""
+"""Builds, signs (v2/v3), verifies, and packages ShieldDNS v2.7.0 Android APK."""
 import os
 import shutil
-import struct
+import sys
 import subprocess
-import zlib
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
@@ -20,64 +20,17 @@ APKSIGNER = BUILD_TOOLS / "apksigner"
 
 BUILD_DIR = ROOT / "build"
 KEYSTORE = ROOT / "debug.jks"
-APK_NAME = "ShieldDNS-2.4.0-debug.apk"
+VERSION = ET.parse(ROOT / "AndroidManifest.xml").getroot().get(
+    "{http://schemas.android.com/apk/res/android}versionName")
+RELEASE = sys.argv[1:] == ["--release"]
+VARIANT = "release" if RELEASE else "debug"
+APK_NAME = f"ShieldDNS-{VERSION}-{VARIANT}.apk"
 OUTPUT_DIR = BUILD_DIR / "outputs"
 
 
 def run(cmd):
     print("+", " ".join(str(c) for c in cmd))
     subprocess.run([str(c) for c in cmd], check=True)
-
-
-def make_shield_icon(path: Path, size: int = 192):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    raw = bytearray()
-    cx = size / 2.0
-    cy = size / 2.0
-
-    for y in range(size):
-        raw.append(0)
-        ny = (y - cy) / (size * 0.42)
-        for x in range(size):
-            nx = (x - cx) / (size * 0.42)
-            r, g, b, a = 9, 13, 20, 255
-            in_shield = False
-            in_inner = False
-            if -0.88 <= ny <= 0.92:
-                half_w = 0.78 if ny < 0.05 else max(0.0, 0.78 * (1.0 - ((ny - 0.05) / 0.87) ** 1.35))
-                if abs(nx) <= half_w:
-                    in_shield = True
-                    if -0.74 <= ny <= 0.76 and abs(nx) <= max(0.0, half_w - 0.13):
-                        in_inner = True
-            if in_shield:
-                if in_inner:
-                    r, g, b = 17, 24, 38
-                    d1 = abs((ny - 0.18) - (nx + 0.06))
-                    d2 = abs((ny - 0.18) + (nx + 0.06))
-                    if (-0.34 <= nx <= -0.05 and -0.02 <= ny <= 0.28 and d1 < 0.11) or (
-                        -0.08 <= nx <= 0.36 and -0.26 <= ny <= 0.25 and d2 < 0.11
-                    ):
-                        r, g, b = 16, 185, 129
-                else:
-                    r, g, b = 16, 185, 129
-            raw.extend((r, g, b, a))
-
-    def chunk(tag, data):
-        return (
-            struct.pack(">I", len(data))
-            + tag
-            + data
-            + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-        )
-
-    ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
-    png = (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", ihdr)
-        + chunk(b"IDAT", zlib.compress(bytes(raw), 9))
-        + chunk(b"IEND", b"")
-    )
-    path.write_bytes(png)
 
 
 def ensure_keystore():
@@ -94,7 +47,24 @@ def ensure_keystore():
     ])
 
 
+def signing_options():
+    if not RELEASE:
+        ensure_keystore()
+        return [KEYSTORE, "pass:android", "pass:android", "shielddns"]
+    variables = ["SHIELD_KEYSTORE", "SHIELD_STORE_PASSWORD", "SHIELD_KEY_PASSWORD", "SHIELD_ALIAS"]
+    missing = [k for k in variables if not os.environ.get(k)]
+    if missing:
+        sys.exit("Release signing requires " + ", ".join(missing))
+    key = Path(os.environ["SHIELD_KEYSTORE"]).expanduser().resolve()
+    if not key.is_file() or ROOT in key.parents:
+        sys.exit("Use a private keystore outside the source tree")
+    return [key, "env:SHIELD_STORE_PASSWORD", "env:SHIELD_KEY_PASSWORD", os.environ["SHIELD_ALIAS"]]
+
+
 def main():
+    if sys.argv[1:] not in ([], ["--release"]):
+        sys.exit("Usage: build.py [--release]")
+    key, store_pass, key_pass, alias = signing_options()
     if BUILD_DIR.exists():
         shutil.rmtree(BUILD_DIR)
     BUILD_DIR.mkdir(parents=True)
@@ -114,6 +84,7 @@ def main():
     res_apk = BUILD_DIR / "res.apk"
     run([
         AAPT2, "link",
+        "-A", ROOT / "assets",
         "-o", res_apk,
         "-I", PLATFORM_JAR,
         "--manifest", ROOT / "AndroidManifest.xml",
@@ -147,25 +118,25 @@ def main():
     aligned_apk = BUILD_DIR / "aligned.apk"
     run([ZIPALIGN, "-f", "4", unsigned_apk, aligned_apk])
 
-    ensure_keystore()
     final_apk = BUILD_DIR / APK_NAME
     run([
         APKSIGNER, "sign",
-        "--ks", KEYSTORE,
-        "--ks-pass", "pass:android",
-        "--key-pass", "pass:android",
-        "--ks-key-alias", "shielddns",
+        "--ks", key,
+        "--ks-pass", store_pass,
+        "--key-pass", key_pass,
+        "--ks-key-alias", alias,
         "--v1-signing-enabled", "true",
         "--v2-signing-enabled", "true",
         "--v3-signing-enabled", "true",
         "--out", final_apk,
         aligned_apk,
     ])
-    run([APKSIGNER, "verify", "--verbose", final_apk])
+    run([ZIPALIGN, "-c", "4", final_apk])
+    run([APKSIGNER, "verify", "--verbose", "--print-certs", final_apk])
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    apk_zip = OUTPUT_DIR / "ShieldDNS-2.4.0-debug.apk.zip"
-    src_zip = OUTPUT_DIR / "ShieldDNS-2.4.0-source.zip"
+    apk_zip = OUTPUT_DIR / (APK_NAME + ".zip")
+    src_zip = OUTPUT_DIR / f"ShieldDNS-{VERSION}-source.zip"
 
     with zipfile.ZipFile(apk_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.write(final_apk, APK_NAME)
@@ -175,9 +146,9 @@ def main():
             if not p.is_file():
                 continue
             rel = p.relative_to(ROOT)
-            if rel.parts[0] not in {"src","res","assets","tests","tools","README.md","AndroidManifest.xml","dev","env.sh",".gitignore","docs"} or p.suffix in {".jks",".keystore",".pyc"}:
+            if rel.parts[0] not in {"src","res","assets","tests","tools","README.md","AndroidManifest.xml","dev","env.sh",".gitignore","docs"} or p.suffix in {".jks",".keystore",".pyc",".p12",".pfx",".key",".pem"}:
                 continue
-            zf.write(p, f"ShieldDNS-2.4.0-source/{rel.as_posix()}")
+            zf.write(p, f"ShieldDNS-{VERSION}-source/{rel.as_posix()}")
 
     print(f"\nSUCCESS: {final_apk} ({final_apk.stat().st_size:,} bytes)")
     print(f"APK ZIP: {apk_zip} ({apk_zip.stat().st_size:,} bytes)")

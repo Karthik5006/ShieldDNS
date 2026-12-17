@@ -12,9 +12,6 @@ import android.net.VpnService;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.Editable;
-import android.text.SpannableString;
-import android.text.Spanned;
-import android.text.style.ForegroundColorSpan;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.TypedValue;
@@ -35,8 +32,6 @@ import android.widget.Toast;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
-import java.text.SimpleDateFormat;
-import java.util.Date;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -56,7 +51,7 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
     private static final int REQ_VPN = 301;
     private static final int REQ_NOTIF = 302;
 
-    private BlocklistManager blocklist;
+
     private SettingsStore.Config cfg;
 
     private View tabHome;
@@ -68,7 +63,36 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
     // Shield Home tab
     private ShieldOrbView shieldOrb;
     private TextView statusTitle;
-    private TextView statusSub;
+    private TextView statusSub, totalQueries, brand;
+
+    private Switch encryptedSwitch;
+    private int selectedTab;
+    private String searchTerm = "";
+    private EditText searchLogs;
+    private Switch review;
+    private final int[] icons = { R.drawable.shield, R.drawable.dns, R.drawable.activity, R.drawable.settings };
+
+    private android.graphics.drawable.Drawable icon(int id, int color, int size) {
+        android.graphics.drawable.Drawable drawable = getDrawable(id).mutate();
+        drawable.setBounds(0,0,dp(size),dp(size));
+        drawable.setTint(color);
+        return drawable;
+    }
+
+    private void lead(TextView view, int id, int color) {
+        view.setCompoundDrawables(icon(id,color,20), null,null,null);
+        view.setCompoundDrawablePadding(dp(10));
+        view.setGravity(Gravity.CENTER_VERTICAL);
+    }
+
+    private TextView label(String title, int size, int color) {
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextSize(size);
+        t.setTextColor(color);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        return t;
+    }
     private TextView statBlocked;
     private TextView statAllowed;
     private TextView statCached;
@@ -107,31 +131,38 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
     }
     private final List<AppItem> installedApps = new ArrayList<>();
     private TextView bypassSummaryValue;
-    private TextView blocklistSummaryValue;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        UiTheme.apply(this);
         super.onCreate(savedInstanceState);
-        blocklist = new BlocklistManager(this);
+        getWindow().setStatusBarColor(UiTheme.BG_ROOT);
+        if (UiTheme.mode(this)!=2 || Build.VERSION.SDK_INT>=27) {
+            getWindow().setNavigationBarColor(UiTheme.BG_ROOT);
+            if (UiTheme.mode(this)==2) getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        }
+
+        FilterUpdates.init(this);
         cfg = SettingsStore.load(this);
 
         View root = buildRootUi();
         applySystemInsets(root);
         setContentView(root);
 
-        if (Build.VERSION.SDK_INT >= 33
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
-        }
+        if (savedInstanceState != null) switchTab(savedInstanceState.getInt("tab"));
 
-        BlocklistUpdater.scheduleAutoUpdate(this, cfg.autoUpdateLists);
-        loadInstalledAppsAsync();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putInt("tab",selectedTab);
     }
 
     private void applySystemInsets(View root) {
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
-                Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
+                Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime() | WindowInsets.Type.displayCutout());
                 v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
             } else {
                 v.setPadding(
@@ -147,15 +178,24 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
     @Override
     protected void onResume() {
         super.onResume();
+        if (Build.VERSION.SDK_INT >= 28) {
+            android.net.ConnectivityManager cm = getSystemService(android.net.ConnectivityManager.class);
+            android.net.LinkProperties link = cm.getLinkProperties(cm.getActiveNetwork());
+            privateDnsWarning.setVisibility(link != null && link.getPrivateDnsServerName() != null
+                    ? View.VISIBLE : View.GONE);
+        }
+        FilterUpdates.listen(refreshFilters);
+        refreshFilters.run();
         DnsVpnService.addUiListener(this);
-        if (shieldOrb != null && DnsVpnService.isRunning()) shieldOrb.startPulse();
+
         refreshProviderViews();
     }
 
     @Override
     protected void onPause() {
+        FilterUpdates.remove(refreshFilters);
         DnsVpnService.removeUiListener(this);
-        if (shieldOrb != null) shieldOrb.stopPulse();
+
         super.onPause();
     }
 
@@ -186,6 +226,11 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
     }
 
     private void startVpnService() {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED && !getPreferences(0).getBoolean("asked",false)) {
+            getPreferences(0).edit().putBoolean("asked", true).apply();
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+        }
         Intent start = new Intent(this, DnsVpnService.class);
         start.setAction(DnsVpnService.ACTION_START);
         startForegroundService(start);
@@ -212,14 +257,19 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(20), dp(14), dp(20), dp(10));
+        header.setPadding(dp(20), dp(7), dp(16), dp(7));
 
-        TextView brand = new TextView(this);
+        brand = new TextView(this);
         brand.setText("ShieldDNS");
         brand.setTextColor(UiTheme.TEXT_PRIMARY);
         brand.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
         brand.setTypeface(Typeface.DEFAULT_BOLD);
         header.addView(brand, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView rules = UiTheme.button(this, "Rules", UiTheme.TEXT_PRIMARY, UiTheme.BG_CARD, UiTheme.BORDER);
+        lead(rules,R.drawable.rules,UiTheme.TEXT_PRIMARY);
+        rules.setPadding(dp(13),0,dp(13),0);
+        rules.setOnClickListener(v -> showRules());
+        header.addView(rules);
         root.addView(header);
 
         FrameLayout content = new FrameLayout(this);
@@ -239,7 +289,7 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
         LinearLayout nav = new LinearLayout(this);
         nav.setOrientation(LinearLayout.HORIZONTAL);
-        nav.setBackgroundColor(0xFF0C121D);
+        nav.setBackgroundColor(UiTheme.BG_ROOT);
         nav.setPadding(dp(10), dp(8), dp(10), dp(8));
 
         String[] labels = {"Shield", "DNS", "Activity", "Settings"};
@@ -250,7 +300,9 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
             btn.setGravity(Gravity.CENTER);
             btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             btn.setTypeface(Typeface.DEFAULT_BOLD);
-            btn.setPadding(dp(4), dp(10), dp(4), dp(10));
+            btn.setPadding(dp(1), dp(6), dp(1), dp(6));
+            btn.setFocusable(true);
+            btn.setCompoundDrawablePadding(dp(4));
             btn.setOnClickListener(v -> switchTab(idx));
             navBtns[i] = btn;
             nav.addView(btn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -262,18 +314,36 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
     }
 
     private void switchTab(int idx) {
+        if (selectedTab != idx && getCurrentFocus() != null) {
+            View focus = getCurrentFocus();
+            getSystemService(android.view.inputmethod.InputMethodManager.class)
+                    .hideSoftInputFromWindow(focus.getWindowToken(),0);
+            focus.clearFocus();
+        }
+        selectedTab = idx;
+        if (wantsActivity()) {
+            onLogUpdated(DnsVpnService.getTimelineSnapshot(), DnsVpnService.getGroupsSnapshot());
+        } else if (!allGroups.isEmpty() || !allTimeline.isEmpty()) {
+            onLogUpdated(Collections.emptyList(), Collections.emptyList());
+        }
+        brand.setText(new String[]{"ShieldDNS","DNS providers","Activity","Settings"}[idx]);
+        lead(brand, icons[idx], UiTheme.TEXT_PRIMARY);
         tabHome.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
         tabDns.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
         tabActivity.setVisibility(idx == 2 ? View.VISIBLE : View.GONE);
         tabSettings.setVisibility(idx == 3 ? View.VISIBLE : View.GONE);
         for (int i = 0; i < 4; i++) {
             boolean sel = (i == idx);
-            navBtns[i].setTextColor(sel ? UiTheme.EMERALD : UiTheme.TEXT_SECONDARY);
-            navBtns[i].setBackground(sel ? UiTheme.rounded(this, UiTheme.BG_ELEVATED, 12, UiTheme.BORDER) : null);
+            navBtns[i].setSelected(sel);
+            navBtns[i].setCompoundDrawables(null,icon(icons[i],sel ? UiTheme.TEXT_PRIMARY : UiTheme.TEXT_SECONDARY,22),null,null);
+            navBtns[i].setTextColor(sel ? UiTheme.TEXT_PRIMARY : UiTheme.TEXT_SECONDARY);
+            navBtns[i].setBackground(sel ? UiTheme.rounded(this, UiTheme.BG_ELEVATED, 14, 0) : null);
         }
     }
 
     // ================= TAB 1: SHIELD (CALM, ICONIC HOME) =================
+
+    private TextView privateDnsWarning;
 
     private View buildHomeTab() {
         ScrollView sv = new ScrollView(this);
@@ -281,73 +351,84 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
-        col.setPadding(dp(20), dp(14), dp(20), dp(24));
-
+        col.setPadding(0,0,0,dp(20));
         shieldOrb = new ShieldOrbView(this);
         shieldOrb.setOnClickListener(v -> onShieldClicked());
-        LinearLayout.LayoutParams orbLp = new LinearLayout.LayoutParams(dp(204), dp(204));
-        orbLp.topMargin = dp(8);
-        col.addView(shieldOrb, orbLp);
+        shieldOrb.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        LinearLayout.LayoutParams dial=new LinearLayout.LayoutParams(dp(232),dp(232));
+        dial.topMargin=dp(4);
+        col.addView(shieldOrb,dial);
 
-        statusTitle = new TextView(this);
-        statusTitle.setText("Disconnected");
-        statusTitle.setTextColor(UiTheme.TEXT_PRIMARY);
-        statusTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
-        statusTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        stLp.topMargin = dp(6);
-        col.addView(statusTitle, stLp);
-
+        statusTitle = label("Protection off",27,UiTheme.TEXT_PRIMARY);
+        statusTitle.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        statusTitle.setLetterSpacing(-0.025f);
+        statusTitle.setGravity(Gravity.CENTER);
+        statusTitle.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        col.addView(statusTitle);
         statusSub = new TextView(this);
-        statusSub.setText("Tap to connect");
+        statusSub.setTextSize(14);
         statusSub.setTextColor(UiTheme.TEXT_SECONDARY);
-        statusSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        statusSub.setGravity(Gravity.CENTER_HORIZONTAL);
-        statusSub.setPadding(0, dp(4), 0, dp(24));
-        col.addView(statusSub, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        statusSub.setGravity(Gravity.CENTER);
+        statusSub.setPadding(dp(16),dp(5),dp(16),dp(28));
+        col.addView(statusSub);
+        privateDnsWarning = label("Android Private DNS may bypass local filtering. Check your network settings.",14,UiTheme.TEXT_PRIMARY);
+        privateDnsWarning.setVisibility(View.GONE);
+        privateDnsWarning.setPadding(dp(16),dp(12),dp(16),dp(12));
+        privateDnsWarning.setBackground(UiTheme.rounded(this,UiTheme.BG_ELEVATED,14,UiTheme.BORDER));
+        homeCard(col,privateDnsWarning,12);
 
-        // Unified 3-Metric Surface Card (Zero redundant borders)
-        LinearLayout metricsCard = new LinearLayout(this);
-        metricsCard.setOrientation(LinearLayout.HORIZONTAL);
-        metricsCard.setGravity(Gravity.CENTER_VERTICAL);
-        metricsCard.setBackground(UiTheme.rounded(this, UiTheme.BG_CARD, 16, UiTheme.BORDER));
-        metricsCard.setPadding(dp(8), dp(16), dp(8), dp(16));
+        LinearLayout card = settingsCard();
+        card.setPadding(dp(16),dp(15),dp(16),dp(14));
+        LinearLayout heading = new LinearLayout(this);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        totalQueries = label("0 requests",16,UiTheme.TEXT_PRIMARY);
+        heading.addView(totalQueries,new LinearLayout.LayoutParams(0,-2,1));
+        TextView details = label("Activity",13,UiTheme.TEXT_PRIMARY);
+        details.setCompoundDrawables(null,null,icon(R.drawable.arrow,UiTheme.TEXT_PRIMARY,17),null);
+        details.setCompoundDrawablePadding(dp(5));
+        heading.addView(details);
+        card.addView(heading);
+        card.setOnClickListener(v -> viewRequests(0));
+        heading.setPadding(0,0,0,dp(16));
+        LinearLayout stats = new LinearLayout(this);
+        stats.setGravity(Gravity.CENTER_VERTICAL);
+        statBlocked = addMetricColumn(stats,"Blocked",UiTheme.TEXT_PRIMARY);
+        stats.addView(makeVerticalDivider(),new LinearLayout.LayoutParams(dp(1),dp(32)));
+        statAllowed = addMetricColumn(stats,"Allowed",UiTheme.TEXT_PRIMARY);
+        stats.addView(makeVerticalDivider(),new LinearLayout.LayoutParams(dp(1),dp(32)));
+        statCached = addMetricColumn(stats,"Cached",UiTheme.TEXT_PRIMARY);
+        card.addView(stats);
+        homeCard(col,card,14);
 
-        statBlocked = addMetricColumn(metricsCard, "Blocked", UiTheme.RED);
-        metricsCard.addView(makeVerticalDivider(), new LinearLayout.LayoutParams(dp(1), dp(32)));
-        statAllowed = addMetricColumn(metricsCard, "Allowed", UiTheme.EMERALD);
-        metricsCard.addView(makeVerticalDivider(), new LinearLayout.LayoutParams(dp(1), dp(32)));
-        statCached = addMetricColumn(metricsCard, "Cached", UiTheme.AMBER);
-
-        LinearLayout.LayoutParams mcLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        mcLp.bottomMargin = dp(14);
-        col.addView(metricsCard, mcLp);
-
-        // Clean Active Connection Card
-        LinearLayout infoCard = new LinearLayout(this);
-        infoCard.setOrientation(LinearLayout.VERTICAL);
-        infoCard.setBackground(UiTheme.rounded(this, UiTheme.BG_CARD, 16, UiTheme.BORDER));
-
-        LinearLayout providerRow = buildKeyValueRow("DNS Provider", "AdGuard DNS", true);
-        homeProviderValue = (TextView) providerRow.getTag();
-        providerRow.setOnClickListener(v -> switchTab(1));
-        infoCard.addView(providerRow);
-
-        infoCard.addView(UiTheme.horizontalDivider(this), dividerLp());
-
-        LinearLayout protoRow = buildKeyValueRow("Protocol", "DNS-over-HTTPS", true);
-        homeProtocolValue = (TextView) protoRow.getTag();
-        protoRow.setOnClickListener(v -> switchTab(3));
-        infoCard.addView(protoRow);
-
-        col.addView(infoCard, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
+        LinearLayout info = settingsCard();
+        LinearLayout provider = buildKeyValueRow("Provider","",true);
+        homeProviderValue = (TextView) provider.getTag();
+        lead((TextView)provider.getChildAt(0),R.drawable.dns,UiTheme.TEXT_PRIMARY);
+        provider.setOnClickListener(v -> switchTab(1));
+        info.addView(provider);
+        info.addView(UiTheme.horizontalDivider(this),dividerLp());
+        LinearLayout protocol = buildKeyValueRow("Protocol","",true);
+        homeProtocolValue = (TextView) protocol.getTag();
+        lead((TextView)protocol.getChildAt(0),R.drawable.settings,UiTheme.TEXT_SECONDARY);
+        protocol.setOnClickListener(v -> switchTab(3));
+        info.addView(protocol);
+        homeCard(col,info,0);
         sv.addView(col);
         return sv;
+    }
+
+    private void homeCard(LinearLayout col, View child, int gap) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1,-2);
+        lp.setMargins(dp(18),0,dp(18),dp(gap));
+        col.addView(child,lp);
+    }
+
+    private void viewRequests(int filter) {
+        switchTab(2);
+        setActivityMode(false);
+        searchLogs.setText("");
+        review.setChecked(false);
+        filterChips[filter].performClick();
     }
 
     private TextView addMetricColumn(LinearLayout parent, String label, int color) {
@@ -357,17 +438,20 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
 
         TextView val = new TextView(this);
         val.setText("0");
+        val.setMaxLines(1);
+        val.setAutoSizeTextTypeUniformWithConfiguration(12,22,1,TypedValue.COMPLEX_UNIT_SP);
+        int filter = 1+parent.getChildCount()/2;
+        col.setOnClickListener(v -> viewRequests(filter));
         val.setTextColor(color);
-        val.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+
         val.setTypeface(Typeface.DEFAULT_BOLD);
         val.setGravity(Gravity.CENTER);
-        col.addView(val, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        col.addView(val, new LinearLayout.LayoutParams(-1,dp(32)));
 
         TextView lbl = new TextView(this);
         lbl.setText(label);
         lbl.setTextColor(UiTheme.TEXT_SECONDARY);
-        lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         lbl.setGravity(Gravity.CENTER);
         lbl.setPadding(0, dp(3), 0, 0);
         col.addView(lbl, new LinearLayout.LayoutParams(
@@ -400,6 +484,7 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         val.setTextColor(UiTheme.TEXT_PRIMARY);
         val.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         val.setTypeface(Typeface.DEFAULT_BOLD);
+        val.setMaxWidth(getResources().getDisplayMetrics().widthPixels/2);
         row.addView(val);
         row.setTag(val);
 
@@ -427,13 +512,13 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         topBar.setPadding(dp(4), 0, dp(2), dp(12));
 
         TextView heading = new TextView(this);
-        heading.setText("DNS Providers");
+        heading.setText("Choose a resolver");
         heading.setTextColor(UiTheme.TEXT_PRIMARY);
         heading.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         heading.setTypeface(Typeface.DEFAULT_BOLD);
         topBar.addView(heading, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        btnSpeedTest = UiTheme.button(this, "Test Speed", UiTheme.BG_ROOT, UiTheme.SKY, UiTheme.SKY);
+        btnSpeedTest = UiTheme.button(this, "Test UDP", UiTheme.BG_ROOT, UiTheme.TEXT_PRIMARY, UiTheme.TEXT_PRIMARY);
         btnSpeedTest.setPadding(dp(12), dp(6), dp(12), dp(6));
         btnSpeedTest.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         btnSpeedTest.setOnClickListener(v -> runDnsSpeedTest());
@@ -466,18 +551,18 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
             top.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
             TextView ping = new TextView(this);
-            ping.setTextColor(UiTheme.AMBER);
+            ping.setTextColor(UiTheme.TEXT_SECONDARY);
             ping.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
             ping.setTypeface(Typeface.DEFAULT_BOLD);
             ping.setPadding(0, 0, dp(8), 0);
             presetPings.add(ping);
             top.addView(ping);
 
-            top.addView(UiTheme.badge(this, p.tag, p.badgeColor));
+            top.addView(UiTheme.badge(this, p.tag, UiTheme.TEXT_SECONDARY));
 
             TextView check = new TextView(this);
             check.setText("  ✓");
-            check.setTextColor(UiTheme.EMERALD);
+            check.setTextColor(UiTheme.TEXT_PRIMARY);
             check.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
             check.setTypeface(Typeface.DEFAULT_BOLD);
             presetCheckmarks.add(check);
@@ -511,6 +596,12 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         cTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         cTitle.setTypeface(Typeface.DEFAULT_BOLD);
         customCard.addView(cTitle);
+        TextView tip = new TextView(this);
+        tip.setText("Enter an HTTPS endpoint for encrypted DNS, or an IPv4 address for plain UDP. Add both to switch protocols in Settings.");
+        tip.setTextColor(UiTheme.TEXT_SECONDARY);
+        tip.setTextSize(13);
+        tip.setPadding(0,dp(6),0,0);
+        customCard.addView(tip);
 
         inputCustomIp = UiTheme.input(this, "IPv4 address (e.g. 45.90.28.0)", cfg.customIp);
         LinearLayout.LayoutParams ipLp = new LinearLayout.LayoutParams(
@@ -518,20 +609,29 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         ipLp.topMargin = dp(10);
         customCard.addView(inputCustomIp, ipLp);
 
-        inputCustomDoh = UiTheme.input(this, "DoH URL (optional)", cfg.customDoh);
+        inputCustomDoh = UiTheme.input(this, "https://dns.example.com/dns-query", cfg.customDoh);
         LinearLayout.LayoutParams dohLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         dohLp.topMargin = dp(8);
         customCard.addView(inputCustomDoh, dohLp);
 
-        TextView btnSaveCustom = UiTheme.button(this, "Use Custom DNS", UiTheme.BG_ROOT, UiTheme.SKY, UiTheme.SKY);
+        TextView btnSaveCustom = UiTheme.button(this, "Use Custom DNS", UiTheme.BG_ROOT, UiTheme.TEXT_PRIMARY, UiTheme.TEXT_PRIMARY);
         btnSaveCustom.setOnClickListener(v -> {
             String ip = inputCustomIp.getText().toString().trim();
             String doh = inputCustomDoh.getText().toString().trim();
-            if (ip.isEmpty() && !doh.startsWith("https://")) {
+            if (!ip.isEmpty() && !InputChecks.ipv4(ip)) {
+                inputCustomIp.setError("Use a valid IPv4 address");
+                return;
+            }
+            if (!doh.isEmpty() && !InputChecks.https(doh)) {
+                inputCustomDoh.setError("Use a valid https:// endpoint");
+                return;
+            }
+            if (ip.isEmpty() && doh.isEmpty()) {
                 Toast.makeText(this, "Enter an IPv4 address or https:// URL", Toast.LENGTH_SHORT).show();
                 return;
             }
+            cfg.useDoh = !doh.isEmpty();
             cfg.customIp = ip;
             cfg.customDoh = doh;
             cfg.presetId = "custom";
@@ -577,7 +677,7 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
                 });
             }
             runOnUiThread(() -> {
-                btnSpeedTest.setText("Test Speed");
+                btnSpeedTest.setText("Test UDP");
                 btnSpeedTest.setEnabled(true);
             });
         }, "ShieldDNS-Ping").start();
@@ -600,13 +700,13 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         seg.setBackground(UiTheme.rounded(this, UiTheme.BG_CARD, 12, UiTheme.BORDER));
         seg.setPadding(dp(3), dp(3), dp(3), dp(3));
 
-        btnModeApps = makeSegmentBtn("Apps", v -> setActivityMode(true));
+        btnModeApps = makeSegmentBtn("Groups", v -> setActivityMode(true));
         btnModeRecent = makeSegmentBtn("Recent", v -> setActivityMode(false));
         seg.addView(btnModeApps, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         seg.addView(btnModeRecent, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         topRow.addView(seg, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView btnAddRule = UiTheme.button(this, "+ Rule", UiTheme.SKY, UiTheme.BG_CARD, UiTheme.BORDER);
+        TextView btnAddRule = UiTheme.button(this, "+ Rule", UiTheme.TEXT_PRIMARY, UiTheme.BG_CARD, UiTheme.BORDER);
         btnAddRule.setPadding(dp(12), dp(9), dp(12), dp(9));
         btnAddRule.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         btnAddRule.setOnClickListener(v -> showAddRuleModal());
@@ -615,6 +715,20 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         arLp.leftMargin = dp(8);
         topRow.addView(btnAddRule, arLp);
         col.addView(topRow);
+        searchLogs = UiTheme.input(this,"Search domains or apps","");
+        lead(searchLogs, R.drawable.search,UiTheme.TEXT_SECONDARY);
+        searchLogs.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        searchLogs.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s,int start,int count,int after) {}
+            public void afterTextChanged(Editable s) {}
+            public void onTextChanged(CharSequence s,int start,int before,int count) {
+                searchTerm = s.toString().trim().toLowerCase(Locale.ROOT);
+                applyLogFilter();
+            }
+        });
+        LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(-1,-2);
+        searchLp.topMargin = dp(12);
+        col.addView(searchLogs,searchLp);
 
         // Filter Chips + Clear
         LinearLayout filterRow = new LinearLayout(this);
@@ -632,17 +746,20 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
             chip.setText(names[i]);
             chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
             chip.setTypeface(Typeface.DEFAULT_BOLD);
-            chip.setPadding(dp(10), dp(5), dp(10), dp(5));
+            chip.setPadding(dp(10),dp(9),dp(10),dp(9));
+            chip.setMinHeight(dp(40));
+            chip.setGravity(Gravity.CENTER);
             chip.setTextColor(i == 0 ? UiTheme.BG_ROOT : UiTheme.TEXT_SECONDARY);
-            chip.setBackground(UiTheme.rounded(this, i == 0 ? UiTheme.EMERALD : UiTheme.BG_CARD, 14,
-                    i == 0 ? UiTheme.EMERALD : UiTheme.BORDER));
+            chip.setBackground(UiTheme.rounded(this, i == 0 ? UiTheme.TEXT_PRIMARY : UiTheme.BG_CARD, 14,
+                    i == 0 ? UiTheme.TEXT_PRIMARY : UiTheme.BORDER));
             chip.setOnClickListener(v -> {
                 logFilter = fIdx;
+                if (fIdx==1) review.setChecked(false);
                 for (int j = 0; j < 4; j++) {
                     boolean active = (j == fIdx);
                     filterChips[j].setTextColor(active ? UiTheme.BG_ROOT : UiTheme.TEXT_SECONDARY);
-                    filterChips[j].setBackground(UiTheme.rounded(this, active ? UiTheme.EMERALD : UiTheme.BG_CARD, 14,
-                            active ? UiTheme.EMERALD : UiTheme.BORDER));
+                    filterChips[j].setBackground(UiTheme.rounded(this, active ? UiTheme.TEXT_PRIMARY : UiTheme.BG_CARD, 14,
+                            active ? UiTheme.TEXT_PRIMARY : UiTheme.BORDER));
                 }
                 applyLogFilter();
             });
@@ -660,10 +777,31 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         btnClear.setTextColor(UiTheme.TEXT_SECONDARY);
         btnClear.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         btnClear.setPadding(dp(6), dp(4), dp(2), dp(4));
-        btnClear.setOnClickListener(v -> DnsVpnService.clearLogsAndStats());
+        btnClear.setMinHeight(dp(44));
+        btnClear.setGravity(Gravity.CENTER);
+        btnClear.setOnClickListener(v -> new android.app.AlertDialog.Builder(this)
+                .setTitle("Clear activity?")
+                .setMessage("This clears all request history, counters and cached DNS answers. Your rules stay in place.")
+                .setPositiveButton("Clear", (d,i) -> DnsVpnService.clearLogsAndStats())
+                .setNegativeButton("Cancel",null).show());
         filterRow.addView(btnClear);
-        col.addView(filterRow, frLp);
+        android.widget.HorizontalScrollView chips = new android.widget.HorizontalScrollView(this);
+        chips.setFillViewport(true);
+        chips.setHorizontalScrollBarEnabled(false);
+        chips.addView(filterRow);
+        col.addView(chips,frLp);
 
+        review=new Switch(this);
+        review.setText("Unblocked ads & trackers only");
+        review.setTextColor(UiTheme.TEXT_PRIMARY);
+        review.setTextSize(14);
+        review.setMinHeight(dp(48));
+        review.setPadding(dp(4),0,dp(4),dp(6));
+        review.setOnCheckedChangeListener((b,on) -> {
+            if (on && logFilter==1) filterChips[0].performClick();
+            else applyLogFilter();
+        });
+        col.addView(review);
         FrameLayout listWrap = new FrameLayout(this);
         activityListView = new ListView(this);
         activityListView.setDivider(null);
@@ -684,7 +822,9 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         activityEmptyState.setTextColor(UiTheme.TEXT_SECONDARY);
         activityEmptyState.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         activityEmptyState.setGravity(Gravity.CENTER);
-        listWrap.addView(activityEmptyState);
+        activityEmptyState.setCompoundDrawables(null,icon(R.drawable.activity,UiTheme.TEXT_PRIMARY,42),null,null);
+        activityEmptyState.setCompoundDrawablePadding(dp(14));
+        listWrap.addView(activityEmptyState,new FrameLayout.LayoutParams(-1,-2,Gravity.CENTER));
 
         col.addView(listWrap, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -700,6 +840,7 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setPadding(dp(8), dp(7), dp(8), dp(7));
+        tv.setMinHeight(dp(44));
         tv.setOnClickListener(click);
         return tv;
     }
@@ -707,14 +848,36 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
     private void setActivityMode(boolean appsMode) {
         appViewMode = appsMode;
         btnModeApps.setTextColor(appsMode ? UiTheme.BG_ROOT : UiTheme.TEXT_SECONDARY);
-        btnModeApps.setBackground(appsMode ? UiTheme.rounded(this, UiTheme.SKY, 9, UiTheme.SKY) : null);
+        btnModeApps.setBackground(appsMode ? UiTheme.rounded(this, UiTheme.TEXT_PRIMARY, 9, UiTheme.TEXT_PRIMARY) : null);
         btnModeRecent.setTextColor(!appsMode ? UiTheme.BG_ROOT : UiTheme.TEXT_SECONDARY);
-        btnModeRecent.setBackground(!appsMode ? UiTheme.rounded(this, UiTheme.SKY, 9, UiTheme.SKY) : null);
+        btnModeRecent.setBackground(!appsMode ? UiTheme.rounded(this, UiTheme.TEXT_PRIMARY, 9, UiTheme.TEXT_PRIMARY) : null);
         activityListView.setAdapter(appsMode ? groupAdapter : timelineAdapter);
         applyLogFilter();
     }
 
     // ================= TAB 4: SETTINGS =================
+
+    private TextView listCount,listStatus,listInfo,updateLists;
+    private final Runnable refreshFilters=() -> {
+        FilterData data=DomainCatalog.extra;
+        boolean running=FilterUpdates.updating.get();
+        android.content.SharedPreferences prefs=FilterUpdates.prefs(this);
+        long time=prefs.getLong("last",0);
+        long checked=prefs.getLong("checked",time);
+        java.text.DateFormat date=java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM,java.text.DateFormat.SHORT);
+        String info=time==0 ? "Bundled lists · Dec 17, 2026" : "Updated "+date.format(new java.util.Date(time));
+        if (checked>time) info+="\nChecked "+date.format(new java.util.Date(checked));
+        if (data.size()==0) info="Loading offline lists…";
+        if (prefs.getBoolean("failed",false)) info="Update failed. Previous rules remain active.\n"+info;
+        if (FilterUpdates.automatic(this)) info+="\nDaily on unmetered Wi-Fi when battery is sufficient.";
+        if (data.size()==0 && FilterUpdates.ready()) info="Using built-in rules only. Tap Update now to retry.";
+        listCount.setText(data.size()==0 ? (FilterUpdates.ready() ? "Built-in only" : "Loading…") : String.format(Locale.getDefault(),"%,d rules",data.size()));
+        listStatus.setText(String.format(Locale.getDefault(),"%,d ads   /   %,d trackers",data.ads.size(),data.trackers.size()));
+        listInfo.setText("EasyList + EasyPrivacy\n"+info);
+        updateLists.setEnabled(!running);
+        updateLists.setText(running ? "Updating…" : "Update now");
+        applyLogFilter();
+    };
 
     private View buildSettingsTab() {
         ScrollView sv = new ScrollView(this);
@@ -722,10 +885,37 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(dp(16), dp(4), dp(16), dp(24));
 
+        col.addView(sectionHeader("Appearance"));
+        LinearLayout modes=new LinearLayout(this);
+        modes.setBackground(UiTheme.rounded(this,UiTheme.BG_CARD,16,UiTheme.BORDER));
+        modes.setPadding(dp(4),dp(4),dp(4),dp(4));
+        for (int i=0;i<UiTheme.MODES.length;i++) {
+            int choice=i;
+            boolean current=i==UiTheme.mode(this);
+            TextView option=makeSegmentBtn(UiTheme.MODES[i], v -> {
+                if (current) return;
+                getSharedPreferences("appearance",0).edit().putInt("mode",choice).apply();
+                recreate();
+            });
+            option.setSelected(current);
+            option.setTextSize(14);
+            option.setTextColor(current?UiTheme.BG_ROOT:UiTheme.TEXT_SECONDARY);
+            if (current) option.setBackground(UiTheme.rounded(this,UiTheme.TEXT_PRIMARY,12,0));
+            modes.addView(option,new LinearLayout.LayoutParams(0,-2,1));
+        }
+        col.addView(modes);
+
         // Section 1: Connection
         col.addView(sectionHeader("Connection"));
         LinearLayout connCard = settingsCard();
         addSettingSwitch(connCard, "Encrypted DNS (DoH)", cfg.useDoh, v -> { cfg.useDoh = v; persistConfig(false); });
+        encryptedSwitch = (Switch) connCard.getChildAt(0);
+        TextView encryptionNote = new TextView(this);
+        encryptionNote.setText("Encrypted mode never falls back to plain DNS. For custom DNS, enter both endpoints to enable switching.");
+        encryptionNote.setTextColor(UiTheme.TEXT_SECONDARY);
+        encryptionNote.setTextSize(13);
+        encryptionNote.setPadding(dp(16),0,dp(16),dp(14));
+        if ("custom".equals(cfg.presetId)) connCard.addView(encryptionNote);
         connCard.addView(UiTheme.horizontalDivider(this), dividerLp());
         addSettingSwitch(connCard, "DNS Caching", cfg.cacheEnabled, v -> { cfg.cacheEnabled = v; persistConfig(false); });
         connCard.addView(UiTheme.horizontalDivider(this), dividerLp());
@@ -735,36 +925,76 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         // Section 2: Filtering
         col.addView(sectionHeader("Filtering"));
         LinearLayout filtCard = settingsCard();
-        addSettingSwitch(filtCard, "Ads", cfg.blockAds, v -> { cfg.blockAds = v; persistConfig(false); });
+        addSettingSwitch(filtCard, "Advertising", cfg.blockAds, v -> { cfg.blockAds = v; persistConfig(false); });
         filtCard.addView(UiTheme.horizontalDivider(this), dividerLp());
-        addSettingSwitch(filtCard, "Trackers", cfg.blockTrackers, v -> { cfg.blockTrackers = v; persistConfig(false); });
-        filtCard.addView(UiTheme.horizontalDivider(this), dividerLp());
-        addSettingSwitch(filtCard, "Social Trackers", cfg.blockSocial, v -> { cfg.blockSocial = v; persistConfig(false); });
+        addSettingSwitch(filtCard,"Analytics & trackers",cfg.blockTrackers,v -> { cfg.blockTrackers=v; persistConfig(false); });
+        filtCard.addView(UiTheme.horizontalDivider(this),dividerLp());
+        addSettingSwitch(filtCard, "Social trackers", cfg.blockSocial, v -> { cfg.blockSocial = v; persistConfig(false); });
         filtCard.addView(UiTheme.horizontalDivider(this), dividerLp());
         addSettingSwitch(filtCard, "Device Telemetry", cfg.blockOem, v -> { cfg.blockOem = v; persistConfig(false); });
+        filtCard.addView(UiTheme.horizontalDivider(this),dividerLp());
+        addSettingSwitch(filtCard, "Prime X-Ray hosts (beta)", cfg.blockXray, v -> { cfg.blockXray = v; persistConfig(false); });
+        filtCard.addView(UiTheme.horizontalDivider(this),dividerLp());
+        LinearLayout row=buildKeyValueRow("Blocklists","",true);
+        listCount=(TextView)row.getTag();
+        filtCard.addView(row);
         col.addView(filtCard);
-
-        // Section 3: Blocklists
-        col.addView(sectionHeader("Blocklists"));
-        LinearLayout listsCard = settingsCard();
-        addSettingSwitch(listsCard, "Auto-Update Lists", cfg.autoUpdateLists, v -> {
-            cfg.autoUpdateLists = v;
-            persistConfig(false);
-            BlocklistUpdater.scheduleAutoUpdate(this, v);
+        LinearLayout lists=settingsCard();
+        addSettingSwitch(lists,"Automatic updates",FilterUpdates.automatic(this), enabled -> {
+            FilterUpdates.prefs(this).edit().putBoolean("automatic",enabled).apply();
+            FilterUpdates.schedule(this);
+            refreshFilters.run();
         });
-        listsCard.addView(UiTheme.horizontalDivider(this), dividerLp());
-        LinearLayout dbRow = buildKeyValueRow("Blocklist Database", "", true);
-        blocklistSummaryValue = (TextView) dbRow.getTag();
-        dbRow.setOnClickListener(v -> showBlocklistModal());
-        listsCard.addView(dbRow);
-        col.addView(listsCard);
+        lists.addView(UiTheme.horizontalDivider(this),dividerLp());
+        listStatus=label("",15,UiTheme.TEXT_PRIMARY);
+        listStatus.setPadding(dp(16),dp(12),dp(16),dp(5));
+        lists.addView(listStatus);
+        listInfo=new TextView(this);
+        listInfo.setTextSize(13);
+        listInfo.setLineSpacing(dp(2),1);
+        listInfo.setTextColor(UiTheme.TEXT_SECONDARY);
+        listInfo.setPadding(dp(16),0,dp(16),dp(12));
+        lists.addView(listInfo);
+        updateLists=UiTheme.button(this,"Update now",UiTheme.TEXT_PRIMARY,UiTheme.BG_ELEVATED,0);
+        updateLists.setOnClickListener(v -> FilterUpdates.refresh(this,() -> {},
+                new java.util.concurrent.atomic.AtomicBoolean()));
+        homeCard(lists,updateLists,0);
+        LinearLayout about=buildKeyValueRow("Sources & licensing","",true);
+        about.setOnClickListener(v -> new android.app.AlertDialog.Builder(this)
+                .setTitle("EasyList & EasyPrivacy")
+                .setMessage("Adapted from The EasyList authors (https://easylist.to/). Only unconditional domain rules are imported. Shared services and exception conflicts are excluded.\n\nThe lists are licensed under CC BY-SA 3.0 (https://creativecommons.org/licenses/by-sa/3.0/).\n\nUpdates download both lists from easylist.to. ShieldDNS never sends activity or custom rules to the list provider.")
+                .setPositiveButton("Done",null).show());
+        lists.addView(about);
+        row.setOnClickListener(v -> {
+            boolean expand=lists.getVisibility()!=View.VISIBLE;
+            lists.setVisibility(expand ? View.VISIBLE : View.GONE);
+            ((TextView)row.getChildAt(2)).setText(expand?"  −":"  ›");
+            if (expand) sv.post(() -> sv.smoothScrollTo(0,Math.max(0,row.getTop()+filtCard.getTop()-dp(16))));
+        });
+        lists.setVisibility(View.GONE);
+        LinearLayout.LayoutParams listLp=new LinearLayout.LayoutParams(-1,-2);
+        listLp.topMargin=dp(8);
+        col.addView(lists,listLp);
 
         // Section 3: App Bypass & Privacy
         col.addView(sectionHeader("General"));
         LinearLayout genCard = settingsCard();
+        addSettingSwitch(genCard, "Keep activity in memory", cfg.showActivity, enabled -> {
+            cfg.showActivity=enabled;
+            persistConfig(false);
+            if (!enabled) {
+                DnsVpnService.forgetActivity();
+                onLogUpdated(Collections.emptyList(),Collections.emptyList());
+            }
+            applyLogFilter();
+        });
+        genCard.addView(UiTheme.horizontalDivider(this), dividerLp());
         LinearLayout bypassRow = buildKeyValueRow("App Bypass", cfg.bypassedApps.size() + " apps", true);
         bypassSummaryValue = (TextView) bypassRow.getTag();
-        bypassRow.setOnClickListener(v -> showAppBypassModal());
+        bypassRow.setOnClickListener(v -> {
+            v.setEnabled(false);
+            loadInstalledAppsAsync(v);
+        });
         genCard.addView(bypassRow);
 
         genCard.addView(UiTheme.horizontalDivider(this), dividerLp());
@@ -809,7 +1039,9 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         sw.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         sw.setChecked(initial);
         sw.setPadding(dp(16), dp(14), dp(16), dp(14));
-        sw.setOnCheckedChangeListener((b, checked) -> onChange.accept(checked));
+        sw.setOnCheckedChangeListener((b, checked) -> {
+            if (b != encryptedSwitch || cfg.useDoh != checked) onChange.accept(checked);
+        });
         parent.addView(sw, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
@@ -831,16 +1063,18 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         card.addView(title);
 
         TextView body = new TextView(this);
-        body.setText("ShieldDNS uses Android's local VpnService to route DNS requests through your chosen DNS provider.\n\n"
-                + "• Only DNS lookups are handled — regular traffic stays direct.\n"
-                + "• No remote VPN servers and no data collection.");
+        body.setText("Android will ask to create a local VPN. ShieldDNS checks DNS requests on this device and sends allowed lookups to your DNS provider.\n\n"
+                + "• Other traffic stays direct. This replaces any active VPN.\n"
+                + "• Optional activity history stays in memory. Apps using their own DNS may bypass filtering.");
         body.setTextColor(UiTheme.TEXT_SECONDARY);
         body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         body.setLineSpacing(dp(3), 1f);
         body.setPadding(0, 0, 0, dp(18));
         card.addView(body);
 
-        Dialog dlg = UiTheme.modal(this, card);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(card);
+        Dialog dlg = UiTheme.modal(this, scroll);
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -850,8 +1084,8 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         btnClose.setOnClickListener(v -> dlg.dismiss());
         row.addView(btnClose);
 
-        if (startOnContinue || !DnsVpnService.isRunning()) {
-            TextView btnOk = UiTheme.button(this, "Continue", UiTheme.BG_ROOT, UiTheme.EMERALD, UiTheme.EMERALD);
+        if (startOnContinue) {
+            TextView btnOk = UiTheme.button(this, "Continue", UiTheme.BG_ROOT, UiTheme.TEXT_PRIMARY, UiTheme.TEXT_PRIMARY);
             btnOk.setOnClickListener(v -> {
                 SettingsStore.setDisclosureAccepted(this);
                 dlg.dismiss();
@@ -866,6 +1100,56 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         dlg.show();
     }
 
+    private void showRules() {
+        BlocklistManager manager = getActiveBlocklist();
+        Set<String> blocked = manager.getUserBlocked();
+        Set<String> allowed = manager.getUserAllowed();
+        List<String> domains = new ArrayList<>(blocked);
+        domains.addAll(allowed);
+        Collections.sort(domains);
+        LinearLayout card = settingsCard();
+        card.setPadding(dp(18),dp(20),dp(18),dp(18));
+        card.addView(label("Domain rules",20,UiTheme.TEXT_PRIMARY));
+        TextView tip = new TextView(this);
+        tip.setText((domains.isEmpty() ? "No custom rules yet. " : "Tap a domain to change or reset it. ")
+                + "Rules include subdomains. The most specific rule wins. Your provider may still block allowed domains.");
+        tip.setTextSize(14);
+        tip.setTextColor(UiTheme.TEXT_SECONDARY);
+        tip.setPadding(0,dp(8),0,dp(16));
+        card.addView(tip);
+        Dialog dialog = UiTheme.modal(this,card);
+        if (!domains.isEmpty()) {
+            ListView list = new ListView(this);
+            list.setDividerHeight(0);
+            list.setAdapter(new BaseAdapter() {
+                public int getCount() { return domains.size(); }
+                public Object getItem(int i) { return domains.get(i); }
+                public long getItemId(int i) { return i; }
+                public View getView(int i, View recycled, ViewGroup parent) {
+                    String domain = domains.get(i);
+                    boolean deny = blocked.contains(domain);
+                    LinearLayout row = buildKeyValueRow(domain,deny ? "Block" : "Allow",true);
+                    row.setPadding(0,dp(12),0,dp(12));
+                    ((TextView)row.getTag()).setTextColor(deny ? UiTheme.TEXT_PRIMARY : UiTheme.TEXT_PRIMARY);
+                    return row;
+                }
+            });
+            list.setOnItemClickListener((a,v,i,id) -> {
+                dialog.dismiss();
+                showDomainRuleModal(domains.get(i));
+            });
+            int height = Math.min(dp(58)*domains.size(),getResources().getDisplayMetrics().heightPixels/3);
+            card.addView(list,new LinearLayout.LayoutParams(-1,height));
+        }
+        TextView add = UiTheme.button(this,"Check or add domain",UiTheme.BG_ROOT,UiTheme.TEXT_PRIMARY,0);
+        add.setOnClickListener(v -> { dialog.dismiss(); showAddRuleModal(); });
+        addModalStackBtn(card,add,dp(8));
+        TextView done = UiTheme.button(this,"Done",UiTheme.TEXT_PRIMARY,UiTheme.BG_ELEVATED,0);
+        done.setOnClickListener(v -> dialog.dismiss());
+        addModalStackBtn(card,done,0);
+        dialog.show();
+    }
+
     private void showAddRuleModal() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -873,7 +1157,7 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         card.setPadding(dp(20), dp(20), dp(20), dp(18));
 
         TextView title = new TextView(this);
-        title.setText("Add Domain Rule");
+        title.setText("Check or add a domain");
         title.setTextColor(UiTheme.TEXT_PRIMARY);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -885,34 +1169,28 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         inLp.bottomMargin = dp(14);
         card.addView(input, inLp);
+        TextView warning=inlineWarning(card);
 
-        Dialog dlg = UiTheme.modal(this, card);
+        ScrollView body=new ScrollView(this);
+        body.addView(card);
+        Dialog dlg = UiTheme.modal(this, body);
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
 
-        TextView btnBlock = UiTheme.button(this, "Block", UiTheme.TEXT_PRIMARY, UiTheme.RED, UiTheme.RED);
+        TextView btnBlock = UiTheme.button(this, "Block", UiTheme.BG_ROOT, UiTheme.TEXT_PRIMARY, UiTheme.TEXT_PRIMARY);
         btnBlock.setOnClickListener(v -> {
-            String d = input.getText().toString().trim();
-            if (!d.isEmpty()) {
-                if (DomainClassifier.isEssential(d)) {
-                    dlg.dismiss();
-                    showDomainRuleModal(d);
-                    return;
-                }
-                getActiveBlocklist().addBlockedDomain(d);
-                dlg.dismiss();
-                Toast.makeText(this, "Blocked " + d, Toast.LENGTH_SHORT).show();
-            }
+            String d = InputChecks.domain(input.getText().toString());
+            if (d.isEmpty()) { input.setError("Enter a domain such as example.com"); return; }
+            requestBlock(d,dlg,warning,btnBlock);
         });
-        TextView btnAllow = UiTheme.button(this, "Allow", UiTheme.BG_ROOT, UiTheme.EMERALD, UiTheme.EMERALD);
+        TextView btnAllow = UiTheme.button(this, "Allow", UiTheme.TEXT_PRIMARY, UiTheme.BG_ELEVATED, UiTheme.BORDER);
         btnAllow.setOnClickListener(v -> {
-            String d = input.getText().toString().trim();
-            if (!d.isEmpty()) {
-                getActiveBlocklist().addAllowedDomain(d);
-                dlg.dismiss();
-                Toast.makeText(this, "Allowed " + d, Toast.LENGTH_SHORT).show();
-            }
+            String d = InputChecks.domain(input.getText().toString());
+            if (d.isEmpty()) { input.setError("Enter a domain such as example.com"); return; }
+            getActiveBlocklist().addAllowedDomain(d);
+            dlg.dismiss();
+            Toast.makeText(this, "Allowed " + d, Toast.LENGTH_SHORT).show();
         });
 
         LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -921,9 +1199,65 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         lp2.leftMargin = dp(6);
         row.addView(btnBlock, lp1);
         row.addView(btnAllow, lp2);
+        TextView preview = new TextView(this);
+        preview.setTextColor(UiTheme.TEXT_SECONDARY);
+        preview.setTextSize(14);
+        preview.setPadding(0,0,0,dp(16));
+        preview.setText("Check local rules without sending a request.");
+        card.addView(preview,card.indexOfChild(input)+1);
+        BlocklistManager rules = getActiveBlocklist();
+        input.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
+            public void onTextChanged(CharSequence value, int start, int before, int count) {}
+            public void afterTextChanged(Editable value) {
+                warning.setVisibility(View.GONE);
+                btnBlock.setTag(null);
+                btnBlock.setText("Block");
+                String host = InputChecks.domain(value.toString());
+                if (host.isEmpty()) {
+                    preview.setText("Enter a hostname to check local rules.");
+                    return;
+                }
+                DomainCatalog.Kind kind = DomainCatalog.classify(host);
+                String verdict = rules.isBlocked(host,kind,cfg) ? "Blocked locally" : "Allowed locally";
+                preview.setText(verdict + "  ·  " + kind.label + "\n" + host);
+            }
+        });
         card.addView(row);
 
         dlg.show();
+    }
+
+    private TextView inlineWarning(LinearLayout card) {
+        TextView warning=new TextView(this);
+        warning.setTextSize(14);
+        warning.setTextColor(UiTheme.TEXT_PRIMARY);
+        warning.setPadding(dp(14),dp(12),dp(14),dp(12));
+        warning.setBackground(UiTheme.rounded(this,UiTheme.BG_ELEVATED,12,UiTheme.BORDER_MODAL));
+        warning.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE);
+        warning.setVisibility(View.GONE);
+        addModalStackBtn(card,warning,dp(12));
+        return warning;
+    }
+
+    private void requestBlock(String domain,Dialog owner,TextView warning,TextView action) {
+        if (!DomainCatalog.classify(domain).isFilter() && !domain.equals(action.getTag())) {
+            warning.setText(DomainCatalog.warning(domain)+"\n\nThis applies to "+domain+" and its subdomains in all filtered apps.");
+            warning.setVisibility(View.VISIBLE);
+            action.setText("Block anyway");
+            action.setTag(domain);
+            return;
+        }
+        getActiveBlocklist().addBlockedDomain(domain);
+        owner.dismiss();
+        Toast.makeText(this,"Blocked "+domain,Toast.LENGTH_SHORT).show();
+    }
+
+    private TextView categoryLabel(DomainCatalog.Kind kind) {
+        int color=UiTheme.TEXT_SECONDARY;
+        TextView text=label(kind.label,12,color);
+        text.setPadding(0,dp(3),0,dp(2));
+        return text;
     }
 
     private void showDomainRuleModal(String domain) {
@@ -934,67 +1268,40 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         card.setBackground(UiTheme.rounded(this, UiTheme.BG_MODAL, 18, UiTheme.BORDER_MODAL));
         card.setPadding(dp(20), dp(20), dp(20), dp(18));
 
-        DomainClassifier.Category cat = getActiveBlocklist().classify(domain);
-        DomainClassifier.EssentialWarning warning = DomainClassifier.getBlockWarning(domain);
-
-        LinearLayout headerRow = new LinearLayout(this);
-        headerRow.setOrientation(LinearLayout.HORIZONTAL);
-        headerRow.setGravity(Gravity.CENTER_VERTICAL);
-        headerRow.setPadding(0, 0, 0, dp(12));
-
         TextView title = new TextView(this);
         title.setText(domain);
         title.setTextColor(UiTheme.TEXT_PRIMARY);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setSingleLine(true);
-        title.setEllipsize(TextUtils.TruncateAt.END);
-        headerRow.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        title.setPadding(0, 0, 0, dp(14));
+        card.addView(title);
 
-        LinearLayout.LayoutParams catLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        catLp.leftMargin = dp(8);
-        headerRow.addView(UiTheme.badge(this, cat.label, cat.color), catLp);
-        card.addView(headerRow);
+        ScrollView body=new ScrollView(this);
+        body.addView(card);
+        Dialog dlg = UiTheme.modal(this, body);
 
-        if (warning != null) {
-            LinearLayout warnBox = new LinearLayout(this);
-            warnBox.setOrientation(LinearLayout.VERTICAL);
-            warnBox.setBackground(UiTheme.rounded(this, 0xFF231B0E, 12, UiTheme.AMBER));
-            warnBox.setPadding(dp(12), dp(10), dp(12), dp(10));
-
-            TextView wTitle = new TextView(this);
-            wTitle.setText("May break apps • " + warning.title);
-            wTitle.setTextColor(UiTheme.AMBER);
-            wTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            wTitle.setTypeface(Typeface.DEFAULT_BOLD);
-            warnBox.addView(wTitle);
-
-            TextView wDesc = new TextView(this);
-            wDesc.setText(warning.detail);
-            wDesc.setTextColor(UiTheme.TEXT_SECONDARY);
-            wDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            wDesc.setPadding(0, dp(3), 0, 0);
-            warnBox.addView(wDesc);
-
-            LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            wLp.bottomMargin = dp(12);
-            card.addView(warnBox, wLp);
-        }
-
-        Dialog dlg = UiTheme.modal(this, card);
-
-        String blockLabel = warning != null ? "Block Anyway" : "Block Domain";
-        TextView btnBlock = UiTheme.button(this, blockLabel, UiTheme.TEXT_PRIMARY, UiTheme.RED, UiTheme.RED);
+        DomainCatalog.Kind kind=DomainCatalog.classify(domain);
+        card.addView(categoryLabel(kind));
+        BlocklistManager manager=getActiveBlocklist();
+        Boolean custom=DomainRules.lookup(domain,manager.getUserAllowed(),manager.getUserBlocked());
+        String decision=custom!=null ? (custom ? "Blocked by your rule." : "Allowed by your rule.")
+                : manager.isBlocked(domain,kind,cfg) ? "Blocked by local filters."
+                : kind.isFilter() ? "This filter is switched off." : "No local block.";
+        TextView reason=new TextView(this);
+        reason.setText((kind.isFilter() ? kind.detail : DomainCatalog.warning(domain))+" "+decision);
+        reason.setTextColor(UiTheme.TEXT_SECONDARY);
+        reason.setTextSize(13);
+        reason.setPadding(0,0,0,dp(14));
+        card.addView(reason);
+        TextView warning=inlineWarning(card);
+        TextView btnBlock = UiTheme.button(this, "Block Domain", UiTheme.BG_ROOT, UiTheme.TEXT_PRIMARY, UiTheme.TEXT_PRIMARY);
         btnBlock.setOnClickListener(v -> {
-            getActiveBlocklist().addBlockedDomain(domain);
-            dlg.dismiss();
-            Toast.makeText(this, "Blocked " + domain, Toast.LENGTH_SHORT).show();
+            requestBlock(domain,dlg,warning,btnBlock);
+            if (warning.getVisibility()==View.VISIBLE) reason.setText(decision);
         });
         addModalStackBtn(card, btnBlock, dp(8));
 
-        TextView btnAllow = UiTheme.button(this, "Allow Domain", UiTheme.BG_ROOT, UiTheme.EMERALD, UiTheme.EMERALD);
+        TextView btnAllow = UiTheme.button(this, "Allow Domain", UiTheme.TEXT_PRIMARY, UiTheme.BG_ELEVATED, UiTheme.BORDER);
         btnAllow.setOnClickListener(v -> {
             getActiveBlocklist().addAllowedDomain(domain);
             dlg.dismiss();
@@ -1005,6 +1312,9 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         LinearLayout bottomRow = new LinearLayout(this);
         bottomRow.setOrientation(LinearLayout.HORIZONTAL);
         TextView btnReset = UiTheme.button(this, "Reset", UiTheme.TEXT_SECONDARY, UiTheme.BG_ELEVATED, UiTheme.BORDER);
+        boolean exact=manager.getUserAllowed().contains(domain) || manager.getUserBlocked().contains(domain);
+        btnReset.setEnabled(exact);
+        btnReset.setAlpha(exact ? 1f : 0.45f);
         btnReset.setOnClickListener(v -> { getActiveBlocklist().removeCustomRule(domain); dlg.dismiss(); });
         TextView btnCancel = UiTheme.button(this, "Cancel", UiTheme.TEXT_SECONDARY, UiTheme.BG_ROOT, UiTheme.BORDER);
         btnCancel.setOnClickListener(v -> dlg.dismiss());
@@ -1037,6 +1347,7 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
 
         TextView summary = new TextView(this);
         summary.setText(group.filteredCount + " blocked  •  " + group.allowedCount + " allowed  •  " + group.cachedCount + " cached");
+        if (review.isChecked()) summary.setText("Ad and tracker matches • last result per domain");
         summary.setTextColor(UiTheme.TEXT_SECONDARY);
         summary.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         summary.setPadding(0, dp(3), 0, dp(12));
@@ -1048,7 +1359,7 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         LinearLayout listCol = new LinearLayout(this);
         listCol.setOrientation(LinearLayout.VERTICAL);
 
-        for (DnsVpnService.DomainStat ds : group.sortedDomains()) {
+        for (DnsVpnService.DomainStat ds : visibleDomains(group)) {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
@@ -1065,17 +1376,17 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
             dom.setSingleLine(true);
             dom.setEllipsize(TextUtils.TruncateAt.END);
             left.addView(dom);
+            left.addView(categoryLabel(ds.category));
 
             TextView meta = new TextView(this);
-            meta.setText(formatCategoryMeta(ds.category,
-                    ds.hits + (ds.hits == 1 ? " request" : " requests") + " • " + ds.lastTime));
+            meta.setText(ds.hits + (ds.hits == 1 ? " request" : " requests") + " • " + ds.lastTime);
             meta.setTextColor(UiTheme.TEXT_SECONDARY);
             meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
             left.addView(meta);
             row.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-            int c = (ds.lastResultType == DnsVpnService.RESULT_BLOCKED) ? UiTheme.RED
-                    : (ds.lastResultType == DnsVpnService.RESULT_CACHED ? UiTheme.AMBER : UiTheme.EMERALD);
+            int c = (ds.lastResultType == DnsVpnService.RESULT_BLOCKED) ? UiTheme.TEXT_PRIMARY
+                    : (ds.lastResultType == DnsVpnService.RESULT_CACHED ? UiTheme.TEXT_SECONDARY : UiTheme.TEXT_PRIMARY);
             String txt = (ds.lastResultType == DnsVpnService.RESULT_BLOCKED) ? "Blocked"
                     : (ds.lastResultType == DnsVpnService.RESULT_CACHED ? "Cached" : "Allowed");
             LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
@@ -1149,7 +1460,7 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         card.addView(lv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, listH));
 
         Dialog dlg = UiTheme.modal(this, card);
-        TextView btnDone = UiTheme.button(this, "Done", UiTheme.BG_ROOT, UiTheme.EMERALD, UiTheme.EMERALD);
+        TextView btnDone = UiTheme.button(this, "Done", UiTheme.BG_ROOT, UiTheme.TEXT_PRIMARY, UiTheme.TEXT_PRIMARY);
         btnDone.setOnClickListener(v -> dlg.dismiss());
         LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1157,74 +1468,6 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         card.addView(btnDone, dLp);
 
         dlg.show();
-    }
-
-    private void showBlocklistModal() {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(UiTheme.rounded(this, UiTheme.BG_MODAL, 18, UiTheme.BORDER_MODAL));
-        card.setPadding(dp(20), dp(20), dp(20), dp(18));
-
-        TextView title = new TextView(this);
-        title.setText("Blocklist Database");
-        title.setTextColor(UiTheme.TEXT_PRIMARY);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        card.addView(title);
-
-        TextView info = new TextView(this);
-        info.setTextColor(UiTheme.TEXT_SECONDARY);
-        info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        info.setLineSpacing(dp(3), 1f);
-        info.setPadding(0, dp(8), 0, dp(16));
-        card.addView(info);
-
-        Runnable refreshModalText = () -> {
-            int total = getActiveBlocklist().getTotalRuleCount();
-            long lastMs = BlocklistUpdater.getLastUpdatedMs(this);
-            String lastStr = lastMs > 0
-                    ? new SimpleDateFormat("MMM d, HH:mm", Locale.US).format(new Date(lastMs))
-                    : "Built-in only";
-            info.setText(String.format(Locale.US,
-                    "Active rules: %,d\nLast updated: %s\n\nUpdates run daily over Wi-Fi when battery is not low.",
-                    total, lastStr));
-        };
-        refreshModalText.run();
-
-        Dialog dlg = UiTheme.modal(this, card);
-
-        TextView btnUpdate = UiTheme.button(this, "Update Now", UiTheme.BG_ROOT, UiTheme.EMERALD, UiTheme.EMERALD);
-        btnUpdate.setOnClickListener(v -> {
-            btnUpdate.setEnabled(false);
-            btnUpdate.setText("Updating...");
-            new Thread(() -> {
-                BlocklistUpdater.SyncResult res = BlocklistUpdater.updateNow(this, true);
-                blocklist.reloadRemoteLists();
-                runOnUiThread(() -> {
-                    btnUpdate.setEnabled(true);
-                    btnUpdate.setText("Update Now");
-                    refreshModalText.run();
-                    refreshProviderViews();
-                    Toast.makeText(this, res.message, Toast.LENGTH_SHORT).show();
-                });
-            }, "ShieldDNS-ManualSync").start();
-        });
-        addModalStackBtn(card, btnUpdate, dp(8));
-
-        TextView btnClose = UiTheme.button(this, "Done", UiTheme.TEXT_PRIMARY, UiTheme.BG_ELEVATED, UiTheme.BORDER);
-        btnClose.setOnClickListener(v -> dlg.dismiss());
-        card.addView(btnClose, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        dlg.show();
-    }
-
-    private CharSequence formatCategoryMeta(DomainClassifier.Category cat, String tail) {
-        DomainClassifier.Category c = cat != null ? cat : DomainClassifier.Category.UNKNOWN;
-        String prefix = c.label;
-        SpannableString ss = new SpannableString(prefix + " • " + tail);
-        ss.setSpan(new ForegroundColorSpan(c.color), 0, prefix.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        return ss;
     }
 
     private void addModalStackBtn(LinearLayout parent, View btn, int bottomMarginPx) {
@@ -1236,7 +1479,7 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
 
     // ================= DATA & STATE UPDATES =================
 
-    private void loadInstalledAppsAsync() {
+    private void loadInstalledAppsAsync(View trigger) {
         new Thread(() -> {
             PackageManager pm = getPackageManager();
             Intent mainIntent = new Intent(Intent.ACTION_MAIN, null);
@@ -1254,40 +1497,62 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
             }
             Collections.sort(list, Comparator.comparing(a -> a.label.toLowerCase(Locale.US)));
             runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                trigger.setEnabled(true);
                 installedApps.clear();
                 installedApps.addAll(list);
+                if (selectedTab == 3 && hasWindowFocus()) showAppBypassModal();
             });
         }, "ShieldDNS-Apps").start();
+    }
+
+    private boolean matches(String domain,String group,int result, DomainCatalog.Kind kind) {
+        if (logFilter==1 && result!=DnsVpnService.RESULT_BLOCKED) return false;
+        if (logFilter==2 && result!=DnsVpnService.RESULT_ALLOWED) return false;
+        if (logFilter==3 && result!=DnsVpnService.RESULT_CACHED) return false;
+        if (review.isChecked() && (result==DnsVpnService.RESULT_BLOCKED
+                || !kind.isFilter())) return false;
+        return searchTerm.isEmpty() || domain.toLowerCase(Locale.ROOT).contains(searchTerm)
+                || group.toLowerCase(Locale.ROOT).contains(searchTerm);
+    }
+
+    private List<DnsVpnService.DomainStat> visibleDomains(DnsVpnService.GroupSummary group) {
+        List<DnsVpnService.DomainStat> rows=group.sortedDomains();
+        rows.removeIf(ds -> !matches(ds.domain,group.groupName,ds.lastResultType,ds.category));
+        return rows;
     }
 
     private void applyLogFilter() {
         filteredTimeline.clear();
         for (DnsVpnService.QueryLogEntry e : allTimeline) {
-            if (logFilter == 1 && e.resultType != DnsVpnService.RESULT_BLOCKED) continue;
-            if (logFilter == 2 && e.resultType != DnsVpnService.RESULT_ALLOWED) continue;
-            if (logFilter == 3 && e.resultType != DnsVpnService.RESULT_CACHED) continue;
-            filteredTimeline.add(e);
+            if (matches(e.domain,e.groupName,e.resultType,e.category)) filteredTimeline.add(e);
         }
-
         filteredGroups.clear();
-        for (DnsVpnService.GroupSummary g : allGroups) {
-            if (logFilter == 1 && g.filteredCount == 0) continue;
-            if (logFilter == 2 && g.allowedCount == 0) continue;
-            if (logFilter == 3 && g.cachedCount == 0) continue;
-            filteredGroups.add(g);
+        for (DnsVpnService.GroupSummary g:allGroups) {
+            for (DnsVpnService.DomainStat ds:g.domains.values()) {
+                if (matches(ds.domain,g.groupName,ds.lastResultType,ds.category)) {
+                    filteredGroups.add(g);
+                    break;
+                }
+            }
         }
 
         if (groupAdapter != null) groupAdapter.notifyDataSetChanged();
         if (timelineAdapter != null) timelineAdapter.notifyDataSetChanged();
         if (activityEmptyState != null) {
             boolean empty = appViewMode ? filteredGroups.isEmpty() : filteredTimeline.isEmpty();
+            activityEmptyState.setText(!cfg.showActivity ? "Activity is off. Enable it in Settings to see domains."
+                    : review.isChecked() ? "No unblocked ad or tracker matches in this view."
+                    : !searchTerm.isEmpty() || logFilter!=0 ? "No matching requests"
+                    : DnsVpnService.isRunning() ? "Waiting for the first DNS request"
+                    : "Turn on protection to see DNS activity.");
             activityEmptyState.setVisibility(empty ? View.VISIBLE : View.GONE);
         }
     }
 
     private BlocklistManager getActiveBlocklist() {
         DnsVpnService s = DnsVpnService.getInstance();
-        return (s != null && s.getBlocklistManager() != null) ? s.getBlocklistManager() : blocklist;
+        return (s != null && s.getBlocklistManager() != null) ? s.getBlocklistManager() : new BlocklistManager(this);
     }
 
     private void refreshProviderViews() {
@@ -1295,50 +1560,70 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
                 ? "Custom DNS" : DnsPreset.findById(cfg.presetId).name;
         if (homeProviderValue != null) homeProviderValue.setText(name);
         if (homeProtocolValue != null) homeProtocolValue.setText(cfg.useDoh ? "DNS-over-HTTPS" : "UDP");
-        if (statusSub != null && DnsVpnService.isRunning()) {
-            statusSub.setText(name + " • " + (cfg.useDoh ? "DoH" : "UDP"));
+        if (encryptedSwitch != null) {
+            encryptedSwitch.setEnabled(!"custom".equals(cfg.presetId)
+                    || (InputChecks.https(cfg.customDoh) && InputChecks.ipv4(cfg.customIp)));
+            encryptedSwitch.setChecked(cfg.useDoh);
         }
+        if (statusSub != null && DnsVpnService.isRunning()) updateSubtitle();
         if (bypassSummaryValue != null) {
             int n = cfg.bypassedApps.size();
             bypassSummaryValue.setText(n == 0 ? "None" : (n + (n == 1 ? " app" : " apps")));
         }
-        if (blocklistSummaryValue != null) {
-            blocklistSummaryValue.setText(String.format(Locale.US, "%,d rules", getActiveBlocklist().getTotalRuleCount()));
-        }
         for (int i = 0; i < DnsPreset.BUILT_IN.size() && i < presetCards.size(); i++) {
             boolean active = DnsPreset.BUILT_IN.get(i).id.equals(cfg.presetId);
             presetCards.get(i).setBackground(UiTheme.rounded(
-                    this, active ? UiTheme.BG_ELEVATED : UiTheme.BG_CARD, 14, active ? UiTheme.EMERALD : UiTheme.BORDER));
+                    this, active ? UiTheme.BG_ELEVATED : UiTheme.BG_CARD, 14, active ? UiTheme.TEXT_PRIMARY : UiTheme.BORDER));
             presetCheckmarks.get(i).setVisibility(active ? View.VISIBLE : View.GONE);
         }
         if (customDnsCard != null) {
             boolean customActive = "custom".equals(cfg.presetId);
             customDnsCard.setBackground(UiTheme.rounded(
-                    this, customActive ? UiTheme.BG_ELEVATED : UiTheme.BG_CARD, 14, customActive ? UiTheme.EMERALD : UiTheme.BORDER));
+                    this, customActive ? UiTheme.BG_ELEVATED : UiTheme.BG_CARD, 14, customActive ? UiTheme.TEXT_PRIMARY : UiTheme.BORDER));
         }
     }
 
     @Override
     public void onVpnStateChanged(boolean running) {
-        if (shieldOrb != null) shieldOrb.setProtected(running);
-        if (running) {
-            String name = "custom".equals(cfg.presetId)
-                    ? "Custom DNS" : DnsPreset.findById(cfg.presetId).name;
-            statusTitle.setText("Protected");
-            statusTitle.setTextColor(UiTheme.EMERALD);
-            statusSub.setText(name + " • " + (cfg.useDoh ? "DoH" : "UDP"));
-        } else {
-            statusTitle.setText("Disconnected");
-            statusTitle.setTextColor(UiTheme.TEXT_PRIMARY);
-            statusSub.setText("Tap to connect");
+        shieldOrb.setProtected(running);
+        statusTitle.setText(running ? "Protection on" : "Protection off");
+        statusTitle.setTextColor(UiTheme.TEXT_PRIMARY);
+        if (running) updateSubtitle();
+        else {
+            statusSub.setTextColor(UiTheme.TEXT_SECONDARY);
+            statusSub.setText("Tap the power button to start");
         }
+        shieldOrb.setContentDescription(running ? "Turn off protection" : "Turn on protection");
+        applyLogFilter();
+    }
+
+    private void updateSubtitle() {
+        boolean error = DnsVpnService.hasProviderError();
+        statusTitle.setText(error ? "DNS unavailable" : "Protection on");
+        statusTitle.setTextColor(UiTheme.TEXT_PRIMARY);
+        shieldOrb.setProtected(true);
+        statusSub.setTextColor(UiTheme.TEXT_SECONDARY);
+        if (error) {
+            statusSub.setText("Check your connection or try another provider.");
+            return;
+        }
+        statusSub.setText(cfg.useDoh ? "Encrypted DNS  ·  Tap the shield to stop" : "Plain DNS  ·  Tap the shield to stop");
     }
 
     @Override
     public void onStatsUpdated(long blocked, long allowed, long cacheHits) {
+        if (DnsVpnService.isRunning()) updateSubtitle();
+        long total = blocked+allowed+cacheHits;
+        totalQueries.setText(java.text.NumberFormat.getIntegerInstance().format(total)
+                + (total==1 ? " request" : " requests"));
+
         statBlocked.setText(String.valueOf(blocked));
         statAllowed.setText(String.valueOf(allowed));
         statCached.setText(String.valueOf(cacheHits));
+    }
+
+    @Override public boolean wantsActivity() {
+        return selectedTab == 2 && cfg.showActivity;
     }
 
     @Override
@@ -1382,13 +1667,13 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
                 h.name.setEllipsize(TextUtils.TruncateAt.END);
                 top.addView(h.name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-                h.blockedBadge = UiTheme.badge(MainActivity.this, "", UiTheme.RED);
+                h.blockedBadge = UiTheme.badge(MainActivity.this, "", UiTheme.TEXT_PRIMARY);
                 LinearLayout.LayoutParams blLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 blLp.leftMargin = dp(8);
                 top.addView(h.blockedBadge, blLp);
 
-                h.okBadge = UiTheme.badge(MainActivity.this, "", UiTheme.EMERALD);
+                h.okBadge = UiTheme.badge(MainActivity.this, "", UiTheme.TEXT_PRIMARY);
                 LinearLayout.LayoutParams oLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 oLp.leftMargin = dp(5);
@@ -1413,10 +1698,15 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
             h.name.setText(g.groupName);
             h.blockedBadge.setVisibility(g.filteredCount > 0 ? View.VISIBLE : View.GONE);
             h.blockedBadge.setText(g.filteredCount + " blocked");
-            h.okBadge.setVisibility(g.allowedCount > 0 ? View.VISIBLE : View.GONE);
-            h.okBadge.setText(g.allowedCount + " ok");
+            h.okBadge.setVisibility(g.allowedCount + g.cachedCount > 0 ? View.VISIBLE : View.GONE);
+            h.okBadge.setText(logFilter == 3 ? g.cachedCount + " cached" : (g.allowedCount+g.cachedCount) + " ok");
 
-            List<DnsVpnService.DomainStat> sorted = g.sortedDomains();
+            List<DnsVpnService.DomainStat> sorted = visibleDomains(g);
+            if (review.isChecked()) {
+                h.blockedBadge.setVisibility(View.GONE);
+                h.okBadge.setVisibility(View.VISIBLE);
+                h.okBadge.setText(sorted.size()+(sorted.size()==1 ? " match" : " matches"));
+            }
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < Math.min(2, sorted.size()); i++) {
                 if (i > 0) sb.append("  •  ");
@@ -1431,7 +1721,7 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
 
     private final class TimelineAdapter extends BaseAdapter {
         private final class Holder {
-            TextView dom, meta, pill;
+            TextView dom, meta, pill, category;
         }
         @Override public int getCount() { return filteredTimeline.size(); }
         @Override public Object getItem(int pos) { return filteredTimeline.get(pos); }
@@ -1457,6 +1747,9 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
                 h.dom.setSingleLine(true);
                 h.dom.setEllipsize(TextUtils.TruncateAt.END);
                 left.addView(h.dom);
+                h.category=label("",12,UiTheme.TEXT_SECONDARY);
+                h.category.setPadding(0,dp(3),0,dp(2));
+                left.addView(h.category);
 
                 h.meta = new TextView(MainActivity.this);
                 h.meta.setTextColor(UiTheme.TEXT_SECONDARY);
@@ -1464,7 +1757,7 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
                 left.addView(h.meta);
                 row.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-                h.pill = UiTheme.badge(MainActivity.this, "", UiTheme.EMERALD);
+                h.pill = UiTheme.badge(MainActivity.this, "", UiTheme.TEXT_PRIMARY);
                 LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 pLp.leftMargin = dp(10);
@@ -1478,15 +1771,18 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
 
             DnsVpnService.QueryLogEntry e = filteredTimeline.get(pos);
             h.dom.setText(e.count > 1 ? (e.domain + "  ×" + e.count) : e.domain);
-            h.meta.setText(formatCategoryMeta(e.category, e.groupName + " • " + e.time + " • " + e.latencyMs + " ms"));
+            DomainCatalog.Kind kind=e.category;
+            h.category.setText(e.alias == null ? kind.label : "Blocked via " + e.alias);
+            h.category.setTextColor(UiTheme.TEXT_SECONDARY);
+            h.meta.setText(e.groupName + " • " + e.time + " • " + e.latencyMs + " ms");
 
-            int color = (e.resultType == DnsVpnService.RESULT_BLOCKED) ? UiTheme.RED
-                    : (e.resultType == DnsVpnService.RESULT_CACHED ? UiTheme.AMBER : UiTheme.EMERALD);
+            int color = (e.resultType == DnsVpnService.RESULT_BLOCKED) ? UiTheme.TEXT_PRIMARY
+                    : (e.resultType == DnsVpnService.RESULT_CACHED ? UiTheme.TEXT_SECONDARY : UiTheme.TEXT_PRIMARY);
             String txt = (e.resultType == DnsVpnService.RESULT_BLOCKED) ? "Blocked"
                     : (e.resultType == DnsVpnService.RESULT_CACHED ? "Cached" : "Allowed");
             h.pill.setText(txt);
             h.pill.setTextColor(color);
-            h.pill.setBackground(UiTheme.rounded(MainActivity.this, UiTheme.BG_ROOT, 8, color));
+            h.pill.setBackground(UiTheme.rounded(MainActivity.this, (color & 0xffffff) | 0x19000000, 8, 0));
             return convertView;
         }
     }
@@ -1543,7 +1839,7 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
             AppItem item = items.get(pos);
             boolean bypassed = cfg.bypassedApps.contains(item.pkg);
             convertView.setBackground(UiTheme.rounded(MainActivity.this,
-                    bypassed ? UiTheme.BG_ELEVATED : UiTheme.BG_CARD, 10, bypassed ? UiTheme.SKY : UiTheme.BORDER));
+                    bypassed ? UiTheme.BG_ELEVATED : UiTheme.BG_CARD, 10, bypassed ? UiTheme.TEXT_PRIMARY : UiTheme.BORDER));
             h.name.setText(item.label);
             h.pkg.setText(item.pkg);
             h.cb.setChecked(bypassed);

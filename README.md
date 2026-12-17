@@ -1,52 +1,55 @@
-# ShieldDNS
+# ShieldDNS for Android
 
-ShieldDNS filters DNS requests on Android 8.0 and later. It uses Android’s local VPN interface to check domains against blocklists and your own rules. You can choose a DNS provider, review recent requests and adjust filtering without root access.
+Block advertising and tracking domains across apps without root. ShieldDNS uses Android’s local VPN to check DNS requests on your phone. Video, messages and other app traffic stay on their usual network connection.
 
-**[Download the 2.4.0 debug APK](https://github.com/Karthik5006/ShieldDNS/raw/refs/heads/main/downloads/ShieldDNS-2.4.0-debug.apk)** · [Download all four screenshots](https://github.com/Karthik5006/ShieldDNS/raw/refs/heads/main/downloads/ShieldDNS-2.4.0-screenshots.zip)
+**[Download mobile 2.7.0 for testing](https://github.com/Karthik5006/ShieldDNS/raw/refs/heads/main/downloads/ShieldDNS-2.7.0-debug.apk)** · [Screenshots](docs/screenshots) · [Build and verification](docs/DEVELOPMENT.md)
 
-This test build is debug-signed. Installation and launch were verified on an Android 9 emulator. Before installing, you can compare the APK’s SHA-256 checksum with the value below.
+Android 8.0+ · 890 KB APK · 90,149 offline list entries · No third-party runtime libraries
+
+<table>
+<tr><td><img src="docs/screenshots/home.png" alt="Black theme showing an active shield and request totals" width="240"></td><td><img src="docs/screenshots/activity.png" alt="Activity showing the blocked test requests grouped by service" width="240"></td><td><img src="docs/screenshots/settings.png" alt="Light theme showing appearance and filter settings" width="240"></td></tr>
+<tr><th>Shield</th><th>Activity</th><th>Settings</th></tr>
+</table>
+
+## Start filtering
+
+1. Install the mobile APK. Android may ask you to allow installation from your browser or file manager. You can revoke that permission afterward.
+2. Tap the power button, review the disclosure and approve Android’s VPN request. This replaces any active VPN in the same Android profile. Avoid Android’s “Block connections without VPN” option because ordinary app traffic stays outside this tunnel.
+3. Use an app, then open **Activity**. Tap a domain to see how the current rules treat it. **Recent** also shows the matching DNS alias when an alias triggered the block.
+4. Open **Rules → Check or add domain** to preview a local decision offline. A rule applies to the named domain and its subdomains. The most specific custom rule wins.
+
+This preview uses the same debug signing certificate as the project’s mobile 2.4.0 and 2.4.1 builds. It is separate from the TV app. A production certificate will require a separate installation for testers unless a compatible signing lineage exists. Uninstalling clears settings and rules.
+
+Verify the APK with `sha256sum downloads/ShieldDNS-2.7.0-debug.apk`.
 
 ```text
-a05e2d300770622db697120309331b80d236e19c4c3b4d6e149202dba21b907e
+12bcbf1fb6aa33e409d9423b1095ce5a72ea71357130e432c3121af763621455
 ```
 
-## Screenshots
+## What gets filtered
 
-| Shield | DNS providers | Activity | Settings |
-| --- | --- | --- | --- |
-| ![Disconnected shield and query counts](docs/screenshots/home.png) | ![DNS provider selection](docs/screenshots/dns.png) | ![Activity filters before the first request](docs/screenshots/activity.png) | ![Connection and filtering options](docs/screenshots/settings.png) |
+- **Local lists** cover advertising, analytics, social trackers and device telemetry. You can change each category in Settings. Dedicated ad servers can be blocked in browsers, games, streaming apps and background services.
+- **DNS aliases** are checked when the resolver returns a CNAME chain. If an alias points to a blocked host, ShieldDNS denies the original lookup. Explicitly allowing the original name skips local alias blocking.
+- **Shared services** such as video, payments, notifications and sign-in have safeguards. Ads embedded in the same stream or served by the same host as wanted content can still appear. DNS cannot remove interface elements. The optional Prime X-Ray host rule is experimental and enabled by default. No live dedicated X-Ray endpoint was confirmed.
+- **Coverage** includes IPv4 and IPv6 UDP DNS sent to the VPN’s virtual resolvers. Android Private DNS, browsers with their own secure DNS, hardcoded resolvers, direct IP connections, other profiles and excluded apps may bypass it. This is a DNS filter with no TCP interception or IP firewall.
 
-## Get started
+## Control and privacy
 
-1. Open the APK on your Android device. If prompted, allow your browser or file manager to install this app. You can revoke that permission afterward.
-2. Open **DNS** and select a provider. In **Settings**, review DNS-over-HTTPS and the filters for ads, trackers, social trackers and device telemetry.
-3. Tap the shield and approve Android’s VPN request. Android generally allows one active VPN per profile, so connecting may disconnect another VPN.
-4. Open a website, then check **Activity** for blocked, allowed and cached requests. If an app stops working, review its recent blocked domains and allow only the specific host it needs.
+Choose **Black**, **Dark** or **Light** in Settings. The shield shows counts since the app process started or you last cleared them. A blocked lookup is a DNS decision, and the same ad can cause several lookups. Group names may be inferred from domains. The screenshots use test queries.
 
-Android may reject a downgrade or an APK signed with a different key. Uninstalling the existing app clears local settings and rules.
+Activity is kept in memory. Disable **Keep activity in memory** to erase domain history and retain only counters for future requests. DNS caching is separate. **Activity → Clear** resets history, counters and cached answers. Custom rules, preferences and list updates are stored locally. Android app backup is disabled.
 
-## Privacy and limitations
+AdGuard DNS is the default provider. Allowed queries go to the selected provider, which sees the hostnames and your network IP address. Alias filtering happens after this lookup. A provider can enforce its own rules even when you allow a host locally. DNS-over-HTTPS is on by default and fails closed. Plain UDP is optional. **Test UDP** sends an unencrypted example.com test to each preset and does not measure HTTPS speed.
 
-The local VPN handles DNS filtering. It does not hide your public IP address. Your selected resolver can see the queries forwarded to it. DNS-over-HTTPS encrypts those queries in transit to the resolver.
+The bundled [EasyList and EasyPrivacy snapshot](assets/FILTERS.txt) works immediately. **Settings → Blocklists** shows the active counts and update status. Daily updates request unmetered Wi-Fi and sufficient battery. Android may defer them. Manual updates can use mobile data. Requests to easylist.to include available cache validators and no activity history or custom rules. Invalid updates leave the existing lists active.
 
-DNS filtering works at the domain level. Ads and videos can share a hostname, so blocking a media domain such as `googlevideo.com` can interrupt playback. Apps that use their own encrypted resolvers may bypass filtering.
+## Troubleshooting
 
-## Build from source
+| Symptom | What to check |
+| --- | --- |
+| No requests appear | Check that the shield is on, history is enabled and the app is absent from App Bypass. Check the app’s own DNS and Android Private DNS. |
+| An app stops working | Review recently blocked names and allow only the necessary host. Compare with a different upstream provider. |
+| DNS unavailable | Check internet connectivity, sign in to any captive portal, or choose another encrypted provider. |
+| Ads still appear | Look at **Activity → Unblocked ads & trackers only**. Avoid blocking shared video or login domains. |
 
-On Linux, install Python 3, JDK 21, Android SDK Platform 35, Build Tools 35.0.0 and Platform Tools. Set `JAVA_HOME` and `ANDROID_HOME` to your JDK and SDK directories.
-
-```bash
-git clone https://github.com/Karthik5006/ShieldDNS.git
-cd ShieldDNS
-./dev build
-```
-
-The build script creates and verifies `build/ShieldDNS-2.4.0-debug.apk` with a local debug key. A locally signed APK will have a different checksum.
-
-To test on an emulator or a device with USB debugging enabled, connect one device and run
-
-```bash
-source ./env.sh
-./dev devices
-adb install -r build/ShieldDNS-2.4.0-debug.apk
-```
+See the [engineering notes](docs/DEVELOPMENT.md) for the test procedure, filter provenance, VPN design references and production signing requirements.

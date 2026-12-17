@@ -19,21 +19,28 @@ import android.widget.TextView;
  */
 public final class UiTheme {
 
-    public static final int BG_ROOT = 0xFF090D14;
-    public static final int BG_CARD = 0xFF111826;
-    public static final int BG_ELEVATED = 0xFF192336;
-    public static final int BG_MODAL = 0xFF121A2A;
-    public static final int DIVIDER = 0xFF1D283A;
+    static int BG_ROOT,BG_CARD,BG_ELEVATED,BG_MODAL,DIVIDER;
+    static int TEXT_PRIMARY,TEXT_SECONDARY,BORDER,BORDER_MODAL;
+    static final String[] MODES={"Black","Dark","Light"};
 
-    public static final int EMERALD = 0xFF10B981;
-    public static final int RED = 0xFFF43F5E;
-    public static final int SKY = 0xFF38BDF8;
-    public static final int AMBER = 0xFFF59E0B;
+    static int mode(Context c) {
+        return c.getSharedPreferences("appearance",0).getInt("mode",0);
+    }
 
-    public static final int TEXT_PRIMARY = 0xFFF3F6FA;
-    public static final int TEXT_SECONDARY = 0xFF8B99AF;
-    public static final int BORDER = 0xFF1F2B40;
-    public static final int BORDER_MODAL = 0xFF2B3B55;
+    static void apply(android.app.Activity activity) {
+        int mode=mode(activity);
+        boolean day=mode==2;
+        activity.setTheme(day?R.style.DayTheme:R.style.AppTheme);
+        BG_ROOT=day?0xffffffff:mode==0?0xff000000:0xff181818;
+        BG_CARD=day?0xfff6f6f6:mode==0?0xff101010:0xff242424;
+        BG_ELEVATED=day?0xffe8e8e8:mode==0?0xff222222:0xff363636;
+        BG_MODAL=day?0xffffffff:mode==0?0xff151515:0xff292929;
+        TEXT_PRIMARY=day?0xff101010:mode==0?0xfffafafa:0xffeeeeee;
+        TEXT_SECONDARY=day?0xff595959:0xffaaaaaa;
+        BORDER=day?0xffdedede:mode==0?0xff252525:0xff383838;
+        DIVIDER=BORDER;
+        BORDER_MODAL=day?0xffbcbcbc:mode==0?0xff484848:0xff626262;
+    }
 
     private UiTheme() {}
 
@@ -53,10 +60,10 @@ public final class UiTheme {
         TextView tv = new TextView(ctx);
         tv.setText(text);
         tv.setTextColor(color);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setPadding(dp(ctx, 8), dp(ctx, 3), dp(ctx, 8), dp(ctx, 3));
-        tv.setBackground(rounded(ctx, BG_ROOT, 8, color));
+        tv.setBackground(rounded(ctx, (color & 0xffffff) | 0x19000000, 8, 0));
         return tv;
     }
 
@@ -68,7 +75,10 @@ public final class UiTheme {
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setGravity(Gravity.CENTER);
         tv.setPadding(dp(ctx, 16), dp(ctx, 11), dp(ctx, 16), dp(ctx, 11));
-        tv.setBackground(rounded(ctx, bg, 12, stroke));
+        tv.setMinHeight(dp(ctx, 48));
+        tv.setFocusable(true);
+        tv.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf((TEXT_PRIMARY & 0xffffff) | 0x30000000), rounded(ctx, bg, 12, stroke), null));
         return tv;
     }
 
@@ -80,6 +90,8 @@ public final class UiTheme {
         et.setTextColor(TEXT_PRIMARY);
         et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         et.setSingleLine(true);
+        et.setMinHeight(dp(ctx, 48));
+        et.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         et.setBackground(rounded(ctx, BG_ROOT, 10, BORDER));
         et.setPadding(dp(ctx, 12), dp(ctx, 10), dp(ctx, 12), dp(ctx, 10));
         return et;
@@ -98,7 +110,7 @@ public final class UiTheme {
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             int width = (int) (ctx.getResources().getDisplayMetrics().widthPixels * 0.90f);
-            dialog.getWindow().setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dialog.getWindow().setLayout(Math.min(width, dp(ctx, 480)), ViewGroup.LayoutParams.WRAP_CONTENT);
         }
         return dialog;
     }

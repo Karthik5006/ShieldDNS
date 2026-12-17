@@ -2,139 +2,101 @@ package app.shielddns;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Arrays;
 
-/**
- * Battery-saving in-memory LRU DNS Response Cache.
- * Answers repeated app DNS lookups in <0.2ms from RAM without waking the Wi-Fi/5G radio
- * or performing a TLS/DoH handshake. Rewrites the 2-byte DNS Transaction ID on every hit.
- */
+/** LRU of successful DNS responses. Each hit gets a fresh transaction ID and aged TTLs. */
 public final class DnsCache {
-
     private static final int MAX_ENTRIES = 1024;
-    private static final long MIN_TTL_MS = 60_000L;      // 1 minute
-    private static final long MAX_TTL_MS = 3_600_000L;   // 1 hour
-    private static final long DEFAULT_TTL_MS = 300_000L; // 5 minutes
-
-    private static final class Entry {
-        final byte[] responsePayload;
-        final long expiresAtMs;
-
-        Entry(byte[] responsePayload, long expiresAtMs) {
-            this.responsePayload = responsePayload;
-            this.expiresAtMs = expiresAtMs;
+    private static final int MAX_SECONDS = 3600;
+    private static final class CachedAnswer {
+        final byte[] payload;
+        final int[] offsets;
+        final long created = System.nanoTime();
+        final int lifetime;
+        CachedAnswer(byte[] bytes, int[] offsets, int lifetime) {
+            payload = bytes.clone();
+            this.offsets = offsets;
+            this.lifetime = lifetime;
         }
     }
+    private final LinkedHashMap<String,CachedAnswer> map =
+            new LinkedHashMap<String,CachedAnswer>(256,0.75f,true) {
+                @Override protected boolean removeEldestEntry(Map.Entry<String,CachedAnswer> e) {
+                    return size() > MAX_ENTRIES;
+                }
+            };
 
-    private final LinkedHashMap<String, Entry> map = new LinkedHashMap<String, Entry>(256, 0.75f, true) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<String, DnsCache.Entry> eldest) {
-            return size() > MAX_ENTRIES;
-        }
-    };
-
-    public synchronized byte[] get(String key, byte txIdHi, byte txIdLo) {
-        if (key == null || key.isEmpty()) return null;
-        Entry e = map.get(key);
-        if (e == null) return null;
-        if (System.currentTimeMillis() > e.expiresAtMs) {
+    public synchronized byte[] get(String key, byte hi, byte lo) {
+        CachedAnswer entry = map.get(key);
+        if (entry == null) return null;
+        long age = (System.nanoTime()-entry.created)/1_000_000_000L;
+        if (age >= entry.lifetime) {
             map.remove(key);
             return null;
         }
-        byte[] copy = new byte[e.responsePayload.length];
-        System.arraycopy(e.responsePayload, 0, copy, 0, e.responsePayload.length);
-        if (copy.length >= 2) {
-            copy[0] = txIdHi;
-            copy[1] = txIdLo;
+        byte[] result = entry.payload.clone();
+        result[0] = hi;
+        result[1] = lo;
+        for (int p : entry.offsets) {
+            long ttl = ttl(result,p)-age;
+            for (int i=3;i>=0;i--) {
+                result[p+i]=(byte)ttl;
+                ttl >>>= 8;
+            }
         }
-        return copy;
+        return result;
     }
 
-    public synchronized void put(String key, byte[] dnsResponse) {
-        if (key == null || key.isEmpty() || dnsResponse == null || dnsResponse.length < 12) return;
-        // Only cache NOERROR (0) responses with at least 1 answer
-        int rcode = dnsResponse[3] & 0x0F;
-        int ancount = ((dnsResponse[6] & 0xFF) << 8) | (dnsResponse[7] & 0xFF);
-        if (rcode != 0 || ancount <= 0) return;
-
-        long ttlMs = extractMinTtlMs(dnsResponse);
-        byte[] copy = new byte[dnsResponse.length];
-        System.arraycopy(dnsResponse, 0, copy, 0, dnsResponse.length);
-        map.put(key, new Entry(copy, System.currentTimeMillis() + ttlMs));
+    private static int u16(byte[] data,int p) {
+        return ((data[p]&255)<<8) | (data[p+1]&255);
     }
 
-    public synchronized void clear() {
-        map.clear();
+    private static long ttl(byte[] data,int p) {
+        return ((long)u16(data,p)<<16) | u16(data,p+2);
     }
 
-    public synchronized int size() {
-        return map.size();
-    }
-
-    public static String makeCacheKey(String domain, byte[] dnsQuery) {
-        if (domain == null || domain.isEmpty() || dnsQuery == null || dnsQuery.length < 16) return "";
-        int qtype = extractQType(dnsQuery);
-        return domain + "|" + qtype;
-    }
-
-    private static int extractQType(byte[] dns) {
-        int pos = 12;
-        while (pos < dns.length) {
-            int len = dns[pos] & 0xFF;
-            if (len == 0) {
-                pos++;
-                break;
-            }
-            if ((len & 0xC0) != 0) {
-                pos += 2;
-                break;
-            }
-            pos += 1 + len;
+    private static int afterName(byte[] data,int p) {
+        while (p < data.length) {
+            int len = data[p++]&255;
+            if (len == 0) return p;
+            if ((len&192)==192 && p<data.length) return p+1;
+            if (len>63) return -1;
+            p += len;
         }
-        if (pos + 2 <= dns.length) {
-            return ((dns[pos] & 0xFF) << 8) | (dns[pos + 1] & 0xFF);
-        }
-        return 1;
+        return -1;
     }
 
-    private static long extractMinTtlMs(byte[] dns) {
-        try {
-            // Skip question section
-            int pos = 12;
-            while (pos < dns.length) {
-                int len = dns[pos] & 0xFF;
-                if (len == 0) {
-                    pos++;
-                    break;
-                }
-                if ((len & 0xC0) != 0) {
-                    pos += 2;
-                    break;
-                }
-                pos += 1 + len;
-            }
-            pos += 4; // QTYPE + QCLASS
+    public synchronized void put(String key, byte[] data) {
+        if (key==null || key.isEmpty() || data==null || data.length<12) return;
+        map.remove(key);
+        if ((data[2]&0x82)!=0x80 || (data[3]&15)!=0 || u16(data,4)!=1 || u16(data,6)==0) return;
+        int count = u16(data,6)+u16(data,8)+u16(data,10);
+        if (count>data.length/11) return;
+        int[] offsets = new int[count];
+        int n=0, lifetime=MAX_SECONDS;
+        int pos = afterName(data,12);
+        if (pos<0) return;
+        pos+=4;
+        for (int i=0;i<count;i++) {
+            int header = afterName(data,pos);
+            if (header<0 || header+10>data.length) return;
+            pos = header+10+u16(data,header+8);
+            if (pos>data.length) return;
+            if (u16(data,header)==41) continue; // OPT holds flags instead of a TTL.
+            long seconds=ttl(data,header+4);
+            if (seconds==0 || seconds>Integer.MAX_VALUE) return;
+            lifetime=Math.min(lifetime,(int)seconds);
+            offsets[n++]=header+4;
+        }
+        if (n>0) map.put(key,new CachedAnswer(data,Arrays.copyOf(offsets,n),lifetime));
+    }
 
-            // First answer record
-            if (pos < dns.length) {
-                if ((dns[pos] & 0xC0) == 0xC0) {
-                    pos += 2;
-                } else {
-                    while (pos < dns.length && dns[pos] != 0) {
-                        pos += 1 + (dns[pos] & 0xFF);
-                    }
-                    pos++;
-                }
-                // TYPE(2) + CLASS(2) + TTL(4)
-                if (pos + 8 <= dns.length) {
-                    long ttlSec = ((dns[pos + 4] & 0xFFL) << 24)
-                            | ((dns[pos + 5] & 0xFFL) << 16)
-                            | ((dns[pos + 6] & 0xFFL) << 8)
-                            | (dns[pos + 7] & 0xFFL);
-                    long ms = ttlSec * 1000L;
-                    return Math.max(MIN_TTL_MS, Math.min(MAX_TTL_MS, ms));
-                }
-            }
-        } catch (Exception ignored) {}
-        return DEFAULT_TTL_MS;
+    public synchronized void clear() { map.clear(); }
+    public synchronized int size() { return map.size(); }
+
+    public static String makeCacheKey(String domain, byte[] query) {
+        if (domain==null || domain.isEmpty() || query==null || query.length<17) return "";
+        // Match flags, question, class and EDNS options, ignoring only the transaction ID.
+        return domain+"|"+new String(query,2,query.length-2,java.nio.charset.StandardCharsets.ISO_8859_1);
     }
 }

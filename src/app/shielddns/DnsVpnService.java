@@ -13,16 +13,10 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.system.OsConstants;
-import java.io.ByteArrayOutputStream;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.DatagramPacket;
-import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.net.URL;
 import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -30,18 +24,14 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.Deque;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
-import javax.net.ssl.HttpsURLConnection;
 
 public final class DnsVpnService extends VpnService {
 
@@ -57,20 +47,21 @@ public final class DnsVpnService extends VpnService {
     public static final int RESULT_CACHED = 2;
 
     public static final class QueryLogEntry {
+        public final String alias;
         public final String time;
+        public final DomainCatalog.Kind category;
         public final String domain;
         public final String groupName;
-        public final DomainClassifier.Category category;
         public final int resultType;
         public final long latencyMs;
-        public int count;
+        public final int count;
 
-        public QueryLogEntry(String time, String domain, String groupName,
-                             DomainClassifier.Category category, int resultType, long latencyMs, int count) {
+        public QueryLogEntry(String time, String domain, String groupName, int resultType, long latencyMs, int count, DomainCatalog.Kind category, String alias) {
+            this.alias=alias;
+            this.category=category;
             this.time = time;
             this.domain = domain;
             this.groupName = groupName;
-            this.category = category;
             this.resultType = resultType;
             this.latencyMs = latencyMs;
             this.count = count;
@@ -78,15 +69,15 @@ public final class DnsVpnService extends VpnService {
     }
 
     public static final class DomainStat {
+        public final DomainCatalog.Kind category;
         public final String domain;
-        public final DomainClassifier.Category category;
         public int hits;
         public int lastResultType;
         public String lastTime;
 
-        public DomainStat(String domain, DomainClassifier.Category category, int lastResultType, String lastTime) {
+        public DomainStat(String domain, int lastResultType, String lastTime, DomainCatalog.Kind category) {
+            this.category=category;
             this.domain = domain;
-            this.category = category;
             this.hits = 1;
             this.lastResultType = lastResultType;
             this.lastTime = lastTime;
@@ -99,7 +90,7 @@ public final class DnsVpnService extends VpnService {
         public int allowedCount;
         public int cachedCount;
         public long lastSeenMs;
-        public final Map<String, DomainStat> domains = new HashMap<>();
+        public final Map<String, DomainStat> domains = new java.util.LinkedHashMap<>(16,0.75f,true);
 
         public GroupSummary(String groupName) {
             this.groupName = groupName;
@@ -115,6 +106,7 @@ public final class DnsVpnService extends VpnService {
     public interface UiListener {
         void onVpnStateChanged(boolean running);
         void onStatsUpdated(long blocked, long allowed, long cacheHits);
+        boolean wantsActivity();
         void onLogUpdated(List<QueryLogEntry> timeline, List<GroupSummary> groups);
     }
 
@@ -127,18 +119,21 @@ public final class DnsVpnService extends VpnService {
     private static final AtomicLong cacheHitCount = new AtomicLong(0);
 
     private static final Deque<QueryLogEntry> recentLogs = new ArrayDeque<>(150);
-    private static final Map<String, GroupSummary> groupMap = new HashMap<>();
+    private static final Map<String, GroupSummary> groupMap = new java.util.LinkedHashMap<>(16,0.75f,true);
+    private static final java.util.concurrent.atomic.AtomicBoolean pending = new java.util.concurrent.atomic.AtomicBoolean();
+    private static volatile boolean providerError;
+    public static boolean hasProviderError() { return providerError; }
     private static final Object logLock = new Object();
 
     private final DnsCache dnsCache = new DnsCache();
     private BlocklistManager blocklist;
     private DomainGrouper grouper;
     private ConnectivityManager connectivityManager;
-    private ParcelFileDescriptor tunInterface;
+    private volatile ParcelFileDescriptor tunInterface;
     private Thread tunReaderThread;
-    private ThreadPoolExecutor queryPool;
+    private volatile ThreadPoolExecutor queryPool;
     private final Object tunWriteLock = new Object();
-    private FileOutputStream tunOut;
+    private volatile FileOutputStream tunOut;
 
     private volatile boolean running = false;
     private volatile SettingsStore.Config activeConfig = new SettingsStore.Config();
@@ -156,7 +151,7 @@ public final class DnsVpnService extends VpnService {
             uiListeners.add(l);
             l.onVpnStateChanged(isRunning());
             l.onStatsUpdated(blockedCount.get(), allowedCount.get(), cacheHitCount.get());
-            l.onLogUpdated(getTimelineSnapshot(), getGroupsSnapshot());
+            if (l.wantsActivity()) l.onLogUpdated(getTimelineSnapshot(), getGroupsSnapshot());
         }
     }
 
@@ -172,48 +167,77 @@ public final class DnsVpnService extends VpnService {
 
     public static List<GroupSummary> getGroupsSnapshot() {
         synchronized (logLock) {
-            List<GroupSummary> list = new ArrayList<>(groupMap.values());
+            List<GroupSummary> list = new ArrayList<>();
+            for (GroupSummary src : groupMap.values()) {
+                GroupSummary copy = new GroupSummary(src.groupName);
+                copy.lastSeenMs = src.lastSeenMs;
+                copy.allowedCount = src.allowedCount;
+                copy.filteredCount = src.filteredCount;
+                copy.cachedCount = src.cachedCount;
+                copy.domains.putAll(src.domains);
+                list.add(copy);
+            }
             Collections.sort(list, Comparator.comparingLong((GroupSummary g) -> g.lastSeenMs).reversed());
             return list;
         }
     }
 
     public static void clearLogsAndStats() {
-        blockedCount.set(0);
-        allowedCount.set(0);
-        cacheHitCount.set(0);
         synchronized (logLock) {
+            blockedCount.set(0);
+            allowedCount.set(0);
+            cacheHitCount.set(0);
             recentLogs.clear();
             groupMap.clear();
         }
         DnsVpnService s = instance;
-        if (s != null) s.dnsCache.clear();
-        mainHandler.post(() -> {
-            for (UiListener l : uiListeners) {
-                l.onStatsUpdated(0, 0, 0);
-                l.onLogUpdated(Collections.emptyList(), Collections.emptyList());
+        if (s != null) {
+            s.dnsCache.clear();
+            s.updateNotification(true);
+        }
+        publish();
+    }
+
+    private static void publish() {
+        pending.set(false);
+        if (uiListeners.isEmpty()) return;
+        List<QueryLogEntry> timeline = null;
+        List<GroupSummary> groups = null;
+        for (UiListener listener : uiListeners) {
+            listener.onStatsUpdated(blockedCount.get(), allowedCount.get(), cacheHitCount.get());
+            if (listener.wantsActivity()) {
+                if (timeline == null) {
+                    timeline = getTimelineSnapshot();
+                    groups = getGroupsSnapshot();
+                }
+                listener.onLogUpdated(timeline,groups);
             }
-        });
+        }
+    }
+
+    private static void scheduleRefresh() {
+        if (!uiListeners.isEmpty() && pending.compareAndSet(false,true))
+            mainHandler.postDelayed(DnsVpnService::publish,250);
+    }
+
+    public static void forgetActivity() {
+        synchronized (logLock) {
+            recentLogs.clear();
+            groupMap.clear();
+        }
+        scheduleRefresh();
     }
 
     public static void applyConfig(Context ctx, SettingsStore.Config cfg) {
         SettingsStore.save(ctx, cfg);
         DnsVpnService s = instance;
-        if (s != null) s.updateRuntimeConfig(cfg);
-    }
-
-    public static void reloadBlocklists() {
-        DnsVpnService s = instance;
-        if (s != null) {
-            if (s.blocklist != null) s.blocklist.reloadRemoteLists();
-            s.dnsCache.clear();
-        }
+        if (s != null) s.updateRuntimeConfig(SettingsStore.load(ctx));
     }
 
     @Override
     public void onCreate() {
         super.onCreate();
-        instance = this;
+        FilterUpdates.init(this);
         System.setProperty("http.keepAlive", "true");
         System.setProperty("http.maxConnections", "4");
 
@@ -222,16 +246,17 @@ public final class DnsVpnService extends VpnService {
         grouper = new DomainGrouper(this);
         updateRuntimeConfig(SettingsStore.load(this));
         createNotificationChannel();
+        instance = this;
     }
 
     public BlocklistManager getBlocklistManager() { return blocklist; }
 
-    private void updateRuntimeConfig(SettingsStore.Config cfg) {
-        boolean presetChanged = activeConfig == null || !activeConfig.presetId.equals(cfg.presetId);
-        this.activeConfig = cfg;
-        if (blocklist != null) blocklist.setCategories(cfg.blockAds, cfg.blockTrackers, cfg.blockSocial, cfg.blockOem);
-        if (presetChanged || !cfg.cacheEnabled) dnsCache.clear();
-        if (running) updateNotification(true);
+    private synchronized void updateRuntimeConfig(SettingsStore.Config cfg) {
+        activeConfig = cfg;
+        providerError = false;
+
+        dnsCache.clear();
+        if (running) { updateNotification(true); scheduleRefresh(); }
     }
 
     @Override
@@ -259,45 +284,62 @@ public final class DnsVpnService extends VpnService {
             SettingsStore.Config cfg = SettingsStore.load(this);
             updateRuntimeConfig(cfg);
 
+            if (!SettingsStore.isDisclosureAccepted(this)) {
+                startupFailed();
+                return;
+            }
             Builder builder = new Builder()
                     .setSession("ShieldDNS")
-                    .setMtu(1500)
+                    .setMtu(4096)
                     .addAddress("10.215.173.1", 32)
                     .addDnsServer("10.215.173.2")
                     .addRoute("10.215.173.2", 32)
+                    .addAddress("fd00:1:fd00:1:fd00:1:fd00:1", 128)
+                    .addDnsServer("fd00:1:fd00:1:fd00:1:fd00:2")
+                    .addRoute("fd00:1:fd00:1:fd00:1:fd00:2", 128)
                     .setBlocking(true);
+            if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false);
 
-            try { builder.addDisallowedApplication(getPackageName()); } catch (Exception ignored) {}
+            builder.addDisallowedApplication(getPackageName());
             for (String pkg : cfg.bypassedApps) {
                 try { builder.addDisallowedApplication(pkg); } catch (Exception ignored) {}
             }
 
             tunInterface = builder.establish();
             if (tunInterface == null) {
-                notifyVpnState(false);
+                startupFailed();
                 return;
             }
 
             running = true;
             queryPool = new ThreadPoolExecutor(
-                    0, 8, 15L, TimeUnit.SECONDS,
+                    4, 8, 15L, TimeUnit.SECONDS,
                     new LinkedBlockingQueue<>(64),
-                    new ThreadPoolExecutor.DiscardOldestPolicy());
+                    new ThreadPoolExecutor.AbortPolicy());
             queryPool.allowCoreThreadTimeOut(true);
 
             tunOut = new FileOutputStream(tunInterface.getFileDescriptor());
             startForeground(NOTIF_ID, buildNotification());
             notifyVpnState(true);
 
-            tunReaderThread = new Thread(this::runTunReadLoop, "ShieldDNS-TUN");
+            ParcelFileDescriptor session = tunInterface;
+            tunReaderThread = new Thread(() -> runTunReadLoop(session), "ShieldDNS-TUN");
             tunReaderThread.start();
         } catch (Exception e) {
-            stopVpn();
+            startupFailed();
         }
+    }
+
+    private void startupFailed() {
+        stopVpn();
+        stopSelf();
+        android.widget.Toast.makeText(this,"Could not start DNS protection. Check Android VPN permissions.",
+                android.widget.Toast.LENGTH_LONG).show();
     }
 
     private synchronized void stopVpn() {
         running = false;
+        providerError = false;
         if (queryPool != null) { queryPool.shutdownNow(); queryPool = null; }
         if (tunInterface != null) {
             try { tunInterface.close(); } catch (Exception ignored) {}
@@ -308,52 +350,63 @@ public final class DnsVpnService extends VpnService {
         notifyVpnState(false);
     }
 
-    private void runTunReadLoop() {
-        ParcelFileDescriptor pfd = tunInterface;
+    private void runTunReadLoop(ParcelFileDescriptor pfd) {
+        try { FilterUpdates.waitForLocalCopy(); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
         if (pfd == null) return;
         FileInputStream in = new FileInputStream(pfd.getFileDescriptor());
         byte[] buffer = new byte[4096];
 
-        while (running) {
+        while (running && pfd == tunInterface) {
             try {
                 int len = in.read(buffer);
-                if (len <= 0) continue;
+                if (len < 0 || pfd != tunInterface) break;
 
-                DnsPacketCodec.ParsedDnsPacket req = DnsPacketCodec.parseIpv4UdpDns(buffer, len);
+                DnsPacketCodec.ParsedDnsPacket req = DnsPacketCodec.parseUdpDns(buffer, len);
                 if (req == null) continue;
 
-                int ownerUid = lookupConnectionUid(req);
                 String domain = req.queryDomain;
-                String group = grouper.resolveGroup(ownerUid, domain);
-
-                if (!domain.isEmpty() && blocklist != null && blocklist.isBlocked(domain)) {
+                SettingsStore.Config snapshot=activeConfig;
+                String group = snapshot.showActivity ? grouper.resolveGroup(lookupConnectionUid(req), domain) : null;
+                DomainCatalog.Kind category=DomainCatalog.classify(domain);
+                if (blocklist.isBlocked(domain,category,snapshot)) {
                     byte[] blockedDns = DnsPacketCodec.buildBlockedDnsResponse(req.dnsPayload);
-                    writeResponseToTun(req, blockedDns);
-                    blockedCount.incrementAndGet();
-                    recordLog(domain, group, RESULT_BLOCKED, 0L);
+                    writeResponseToTun(pfd,req, blockedDns);
+
+                    recordLog(domain, group, RESULT_BLOCKED, 0L,category);
                     continue;
                 }
 
-                if (activeConfig.cacheEnabled && !domain.isEmpty() && req.dnsPayload.length >= 16) {
+                if (snapshot.cacheEnabled && !domain.isEmpty() && req.dnsPayload.length >= 16) {
                     String key = DnsCache.makeCacheKey(domain, req.dnsPayload);
                     byte[] cached = dnsCache.get(key, req.dnsPayload[0], req.dnsPayload[1]);
                     if (cached != null) {
-                        writeResponseToTun(req, cached);
-                        cacheHitCount.incrementAndGet();
-                        allowedCount.incrementAndGet();
-                        recordLog(domain, group, RESULT_CACHED, 0L);
+                        writeResponseToTun(pfd,req, cached);
+
+                        recordLog(domain, group, RESULT_CACHED, 0L,category);
                         continue;
                     }
                 }
 
                 ThreadPoolExecutor pool = queryPool;
                 if (pool != null && !pool.isShutdown()) {
-                    pool.execute(() -> handleUpstreamRequest(req, group));
+
+                    try {
+                        pool.execute(() -> handleUpstreamRequest(pfd,req,group,snapshot,category));
+                    } catch (java.util.concurrent.RejectedExecutionException overloaded) {
+                        sendFailure(pfd,req);
+                    }
                 }
             } catch (Exception e) {
-                if (!running) break;
+                if (e instanceof java.io.IOException || !running) break;
             }
         }
+        mainHandler.post(() -> {
+            if (running && tunInterface == pfd) {
+                stopVpn();
+                stopSelf();
+            }
+        });
     }
 
     private int lookupConnectionUid(DnsPacketCodec.ParsedDnsPacket req) {
@@ -367,174 +420,142 @@ public final class DnsVpnService extends VpnService {
         }
     }
 
-    private void handleUpstreamRequest(DnsPacketCodec.ParsedDnsPacket req, String group) {
+    private void sendFailure(ParcelFileDescriptor pfd, DnsPacketCodec.ParsedDnsPacket req) {
+        byte[] failed = DnsPacketCodec.buildBlockedDnsResponse(req.dnsPayload);
+        failed[3] = (byte)0x82; // SERVFAIL lets the client retry without caching a denial.
+        writeResponseToTun(pfd,req,failed);
+    }
+
+    private void handleUpstreamRequest(ParcelFileDescriptor pfd, DnsPacketCodec.ParsedDnsPacket req, String group, SettingsStore.Config cfg, DomainCatalog.Kind category) {
         long startNs = System.nanoTime();
         String domain = req.queryDomain;
 
-        byte[] upstreamResp = resolveUpstream(req.dnsPayload);
-        if (upstreamResp != null && upstreamResp.length >= 12) {
-            writeResponseToTun(req, upstreamResp);
-            long ms = Math.max(1L, (System.nanoTime() - startNs) / 1_000_000L);
-            boolean upstreamBlocked = isZeroIpOrNxdomain(upstreamResp);
-            if (upstreamBlocked) {
-                blockedCount.incrementAndGet();
-            } else {
-                allowedCount.incrementAndGet();
-                if (activeConfig.cacheEnabled && !domain.isEmpty()) {
-                    dnsCache.put(DnsCache.makeCacheKey(domain, req.dnsPayload), upstreamResp);
+        if (tunInterface != pfd || !running) return;
+        byte[] response = resolveUpstream(cfg,req.dnsPayload);
+        DnsAnswer answer = DnsAnswer.inspect(req.dnsPayload,response);
+        synchronized (this) {
+            if (!running || tunInterface != pfd) return;
+            if (cfg != activeConfig || answer == null || response.length>4048 || (response[3]&15)==2 || (response[3]&15)==5) {
+                if (cfg == activeConfig) {
+                    if (!providerError) {
+                        providerError = true;
+                        updateNotification(true);
+                        scheduleRefresh();
+                    }
                 }
+                sendFailure(pfd,req);
+                return;
             }
-            recordLog(domain.isEmpty() ? "(query)" : domain, group,
-                    upstreamBlocked ? RESULT_BLOCKED : RESULT_ALLOWED, ms);
-        }
-    }
-
-    private byte[] resolveUpstream(byte[] dnsQuery) {
-        SettingsStore.Config cfg = activeConfig;
-        String dohUrl = "custom".equals(cfg.presetId)
-                ? cfg.customDoh : DnsPreset.findById(cfg.presetId).dohUrl;
-        if (cfg.useDoh && dohUrl != null && dohUrl.startsWith("https://")) {
-            byte[] resp = queryDoH(dohUrl, dnsQuery);
-            if (resp != null) return resp;
-        }
-        String primaryIp = ("custom".equals(cfg.presetId) && !cfg.customIp.isEmpty())
-                ? cfg.customIp : DnsPreset.findById(cfg.presetId).primaryIp;
-        byte[] resp = queryUdp(primaryIp, dnsQuery);
-        if (resp != null) return resp;
-
-        String secondaryIp = "custom".equals(cfg.presetId)
-                ? "1.1.1.1" : DnsPreset.findById(cfg.presetId).secondaryIp;
-        if (secondaryIp != null && !secondaryIp.isEmpty() && !secondaryIp.equals(primaryIp)) {
-            return queryUdp(secondaryIp, dnsQuery);
-        }
-        return null;
-    }
-
-    private byte[] queryDoH(String dohUrl, byte[] dnsQuery) {
-        HttpsURLConnection conn = null;
-        try {
-            conn = (HttpsURLConnection) new URL(dohUrl).openConnection();
-            conn.setRequestMethod("POST");
-            conn.setConnectTimeout(3000);
-            conn.setReadTimeout(3000);
-            conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type", "application/dns-message");
-            conn.setRequestProperty("Accept", "application/dns-message");
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(dnsQuery);
-                os.flush();
+            if (providerError) {
+                providerError = false;
+                updateNotification(true);
             }
-            if (conn.getResponseCode() == 200) {
-                try (InputStream is = conn.getInputStream();
-                     ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
-                    byte[] buf = new byte[1024];
-                    int r;
-                    while ((r = is.read(buf)) != -1) baos.write(buf, 0, r);
-                    return baos.toByteArray();
-                }
+            // Preserve an explicit allow on the requested name. Only follow aliases
+            // connected to this question, never unrelated or additional records.
+            String denied = null;
+            if ((response[3]&15)==0 && answer.hasAliases() && !blocklist.explicitlyAllowed(domain)) {
+                denied = answer.blockedAlias(domain,
+                        target -> blocklist.isBlocked(target,DomainCatalog.classify(target),cfg));
             }
-        } catch (Exception ignored) {
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
-        return null;
-    }
-
-    private byte[] queryUdp(String serverIp, byte[] dnsQuery) {
-        if (serverIp == null || serverIp.isEmpty()) return null;
-        try (DatagramSocket socket = new DatagramSocket()) {
-            protect(socket);
-            socket.setSoTimeout(2500);
-            socket.send(new DatagramPacket(dnsQuery, dnsQuery.length, InetAddress.getByName(serverIp), 53));
-
-            byte[] respBuf = new byte[2048];
-            DatagramPacket inPkt = new DatagramPacket(respBuf, respBuf.length);
-            socket.receive(inPkt);
-
-            byte[] out = new byte[inPkt.getLength()];
-            System.arraycopy(respBuf, 0, out, 0, inPkt.getLength());
-            return out;
-        } catch (Exception ignored) {
-            return null;
+            if (denied != null) {
+                writeResponseToTun(pfd,req,DnsPacketCodec.buildBlockedDnsResponse(req.dnsPayload));
+                recordLog(domain, group, RESULT_BLOCKED,
+                        Math.max(1L,(System.nanoTime()-startNs)/1_000_000L), DomainCatalog.Kind.ALIAS, denied);
+                return;
+            }
+            writeResponseToTun(pfd,req,response);
+            boolean blocked = answer.sinkhole();
+            // An alias may become blocked after a list refresh or a rule change.
+            if (!blocked && !answer.hasAliases() && cfg.cacheEnabled && !domain.isEmpty()) {
+                dnsCache.put(DnsCache.makeCacheKey(domain, req.dnsPayload),response);
+            }
+            long ms = Math.max(1L, (System.nanoTime()-startNs)/1_000_000L);
+            recordLog(domain.isEmpty() ? "(query)" : domain,group,blocked ? RESULT_BLOCKED : RESULT_ALLOWED,ms,category);
         }
     }
 
-    private void writeResponseToTun(DnsPacketCodec.ParsedDnsPacket req, byte[] dnsResp) {
-        byte[] ipPacket = DnsPacketCodec.buildIpv4UdpResponse(req, dnsResp);
+    private byte[] resolveUpstream(SettingsStore.Config cfg, byte[] query) {
+        boolean custom = "custom".equals(cfg.presetId);
+        DnsPreset preset = DnsPreset.findById(cfg.presetId);
+        if (cfg.useDoh) {
+            String url = custom ? cfg.customDoh : preset.dohUrl;
+            return InputChecks.https(url) ? DnsTransport.queryDoH(url,query) : null;
+        }
+        if (custom) return queryUdp(cfg.customIp,query);
+        byte[] response = queryUdp(preset.primaryIp,query);
+        if (response != null || preset.primaryIp.equals(preset.secondaryIp)) return response;
+        return queryUdp(preset.secondaryIp,query);
+    }
+
+    private byte[] queryUdp(String ip, byte[] query) {
+        if (!InputChecks.ipv4(ip)) return null;
+        return DnsTransport.queryUdp(new InetSocketAddress(ip,53),query,this::protect);
+    }
+
+    private void writeResponseToTun(ParcelFileDescriptor pfd, DnsPacketCodec.ParsedDnsPacket req, byte[] dnsResp) {
+        byte[] ipPacket = DnsPacketCodec.buildUdpResponse(req, dnsResp);
         synchronized (tunWriteLock) {
-            if (tunOut != null && running) {
+            if (pfd == tunInterface && tunOut != null && running) {
                 try { tunOut.write(ipPacket); } catch (Exception ignored) {}
             }
         }
     }
 
-    private static boolean isZeroIpOrNxdomain(byte[] dns) {
-        if (dns == null || dns.length < 12) return false;
-        if ((dns[3] & 0x0F) == 3) return true;
-        int ancount = ((dns[6] & 0xFF) << 8) | (dns[7] & 0xFF);
-        if (ancount == 1 && dns.length >= 16) {
-            int n = dns.length;
-            if (dns[n - 4] == 0 && dns[n - 3] == 0 && dns[n - 2] == 0 && dns[n - 1] == 0
-                    && dns[n - 5] == 4 && dns[n - 6] == 0) {
-                return true;
-            }
-        }
-        return false;
+    private void recordLog(String domain, String groupName, int resultType, long latencyMs, DomainCatalog.Kind category) {
+        recordLog(domain,groupName,resultType,latencyMs,category,null);
     }
 
-    private void recordLog(String domain, String groupName, int resultType, long latencyMs) {
-        long nowMs = System.currentTimeMillis();
-        String ts = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(nowMs));
-        DomainClassifier.Category cat = blocklist != null
-                ? blocklist.classify(domain) : DomainClassifier.Category.UNKNOWN;
-
+    private void recordLog(String domain, String groupName, int resultType, long latencyMs,
+                           DomainCatalog.Kind category, String alias) {
         synchronized (logLock) {
-            QueryLogEntry head = recentLogs.peekFirst();
-            if (head != null && head.domain.equals(domain) && head.resultType == resultType) {
-                head.count++;
-            } else {
-                recentLogs.addFirst(new QueryLogEntry(ts, domain, groupName, cat, resultType, latencyMs, 1));
-                while (recentLogs.size() > 150) recentLogs.removeLast();
-            }
+            if (resultType == RESULT_BLOCKED) blockedCount.incrementAndGet();
+            else if (resultType == RESULT_CACHED) cacheHitCount.incrementAndGet();
+            else allowedCount.incrementAndGet();
+            if (activeConfig.showActivity && groupName != null)
+                appendActivity(domain,groupName,resultType,latencyMs,category,alias);
+        }
+        updateNotification(false);
+        scheduleRefresh();
+    }
 
-            GroupSummary gs = groupMap.get(groupName);
-            if (gs == null) {
-                gs = new GroupSummary(groupName);
-                groupMap.put(groupName, gs);
-            }
-            gs.lastSeenMs = nowMs;
-            if (resultType == RESULT_BLOCKED) gs.filteredCount++;
-            else if (resultType == RESULT_CACHED) gs.cachedCount++;
-            else gs.allowedCount++;
+    private final SimpleDateFormat clock = new SimpleDateFormat("HH:mm:ss", Locale.US);
 
-            DomainStat ds = gs.domains.get(domain);
-            if (ds == null) {
-                gs.domains.put(domain, new DomainStat(domain, cat, resultType, ts));
-            } else {
-                ds.hits++;
-                ds.lastResultType = resultType;
-                ds.lastTime = ts;
-            }
+    // Called with logLock. Each entry is immutable once visible to the UI.
+    private void appendActivity(String domain, String groupName, int resultType, long latencyMs,
+                                DomainCatalog.Kind category, String alias) {
+        long nowMs = System.currentTimeMillis();
+        String ts = clock.format(new Date(nowMs));
+        QueryLogEntry head = recentLogs.peekFirst();
+        if (head != null && head.domain.equals(domain) && head.groupName.equals(groupName) && head.resultType == resultType && head.category==category && java.util.Objects.equals(alias,head.alias)) {
+            recentLogs.removeFirst();
+            recentLogs.addFirst(new QueryLogEntry(ts,domain,groupName,resultType,latencyMs,head.count+1,category,alias));
+        } else {
+            recentLogs.addFirst(new QueryLogEntry(ts, domain, groupName, resultType, latencyMs, 1,category,alias));
+            while (recentLogs.size() > 150) recentLogs.removeLast();
         }
 
-        updateNotification(false);
-        if (uiListeners.isEmpty()) return;
+        GroupSummary gs = groupMap.get(groupName);
+        if (gs == null) {
+            gs = new GroupSummary(groupName);
+            if (groupMap.size() >= 128) groupMap.remove(groupMap.keySet().iterator().next());
+            groupMap.put(groupName, gs);
+        }
+        gs.lastSeenMs = nowMs;
+        if (resultType == RESULT_BLOCKED) gs.filteredCount++;
+        else if (resultType == RESULT_CACHED) gs.cachedCount++;
+        else gs.allowedCount++;
 
-        List<QueryLogEntry> timelineSnap = getTimelineSnapshot();
-        List<GroupSummary> groupSnap = getGroupsSnapshot();
-        long b = blockedCount.get();
-        long a = allowedCount.get();
-        long c = cacheHitCount.get();
-        mainHandler.post(() -> {
-            for (UiListener l : uiListeners) {
-                l.onStatsUpdated(b, a, c);
-                l.onLogUpdated(timelineSnap, groupSnap);
-            }
-        });
+        DomainStat old = gs.domains.get(domain);
+        DomainStat current = new DomainStat(domain,resultType,ts,category);
+        if (old != null) current.hits = old.hits+1;
+        else if (gs.domains.size() >= 100) gs.domains.remove(gs.domains.keySet().iterator().next());
+        gs.domains.put(domain,current);
     }
 
     private void notifyVpnState(boolean isRunning) {
         mainHandler.post(() -> {
+            android.service.quicksettings.TileService.requestListeningState(this,
+                    new android.content.ComponentName(this,ShieldTileService.class));
             for (UiListener l : uiListeners) l.onVpnStateChanged(isRunning);
         });
     }
@@ -548,7 +569,8 @@ public final class DnsVpnService extends VpnService {
         if (nm != null) nm.createNotificationChannel(ch);
     }
 
-    private void updateNotification(boolean force) {
+    private synchronized void updateNotification(boolean force) {
+        if (!running) return;
         long now = System.currentTimeMillis();
         if (!force && now - lastNotifUpdateMs < 30_000L) return;
         lastNotifUpdateMs = now;
@@ -573,7 +595,7 @@ public final class DnsVpnService extends VpnService {
         return new Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_lock_lock)
                 .setContentTitle("ShieldDNS • " + name)
-                .setContentText("Blocked: " + blockedCount.get() + " • Cached: " + cacheHitCount.get())
+                .setContentText(providerError ? "DNS unavailable. Check your connection or provider." : "Blocked: " + blockedCount.get() + " • Cached: " + cacheHitCount.get())
                 .setContentIntent(contentPi)
                 .setOngoing(true)
                 .addAction(new Notification.Action.Builder(
