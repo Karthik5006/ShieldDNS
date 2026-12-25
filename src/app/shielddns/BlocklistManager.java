@@ -63,6 +63,7 @@ public final class BlocklistManager {
         Boolean custom = DomainRules.lookup(d,userAllowed,userBlocked);
         if (custom != null) return custom;
         if (cfg.blockXray && DomainRules.dedicatedXrayHost(d)) return true;
+        if ((cfg.blockAds || cfg.blockTrackers) && "use-application-dns.net".equals(d)) return true;
         return kind.enabled(cfg.blockAds,cfg.blockTrackers,cfg.blockSocial,cfg.blockOem);
     }
 
