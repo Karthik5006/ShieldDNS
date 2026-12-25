@@ -873,7 +873,7 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         if (data.size()==0 && FilterUpdates.ready()) info="Using built-in rules only. Tap Update now to retry.";
         listCount.setText(data.size()==0 ? (FilterUpdates.ready() ? "Built-in only" : "Loading…") : String.format(Locale.getDefault(),"%,d rules",data.size()));
         listStatus.setText(String.format(Locale.getDefault(),"%,d ads   /   %,d trackers",data.ads.size(),data.trackers.size()));
-        listInfo.setText("EasyList + EasyPrivacy\n"+info);
+        listInfo.setText("EasyList + EasyPrivacy + AdGuard DNS\n"+info);
         updateLists.setEnabled(!running);
         updateLists.setText(running ? "Updating…" : "Update now");
         applyLogFilter();
@@ -961,8 +961,8 @@ public final class MainActivity extends Activity implements DnsVpnService.UiList
         homeCard(lists,updateLists,0);
         LinearLayout about=buildKeyValueRow("Sources & licensing","",true);
         about.setOnClickListener(v -> new android.app.AlertDialog.Builder(this)
-                .setTitle("EasyList & EasyPrivacy")
-                .setMessage("Adapted from The EasyList authors (https://easylist.to/). Only unconditional domain rules are imported. Shared services and exception conflicts are excluded.\n\nThe lists are licensed under CC BY-SA 3.0 (https://creativecommons.org/licenses/by-sa/3.0/).\n\nUpdates download both lists from easylist.to. ShieldDNS never sends activity or custom rules to the list provider.")
+                .setTitle("EasyList, EasyPrivacy & AdGuard DNS")
+                .setMessage("Adapted from EasyList and EasyPrivacy (https://easylist.to/, CC BY-SA 3.0) and AdGuard DNS filter (https://github.com/AdguardTeam/AdguardSDNSFilter, GPL-3.0). Only unconditional whole-domain rules are imported. Shared services stay protected, and narrow subdomain allow rules never disable parent ad networks.\n\nUpdates download directly from easylist.to and adguardteam.github.io. ShieldDNS never sends activity or custom rules to list providers.")
                 .setPositiveButton("Done",null).show());
         lists.addView(about);
         row.setOnClickListener(v -> {

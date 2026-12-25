@@ -28,73 +28,161 @@ final class DomainCatalog {
     }
 
     private static final String[] ADS_DOMAINS = {
+            // Google / YouTube / AdMob / DoubleClick
             "doubleclick.net", "googlesyndication.com", "googleadservices.com",
             "adservice.google.com", "pagead2.googlesyndication.com", "tpc.googlesyndication.com",
-            "ads.youtube.com", "imasdk.googleapis.com", "adservice.google.co.in",
-            "ads.amazon.com", "mads.amazon.com", "mads-eu.amazon.com", "mads-fe.amazon.com",
-            "amazon-adsystem.amazon.com", "ads.netflix.com", "ads.hotstar.com", "jioads.jio.com",
-            "jioads.akamaized.net", "ads.jiocinema.com", "springserve.com", "fwmrm.net",
-            "spotx.tv", "spotxcdn.com", "tremorhub.com", "smartclip.tv", "aniview.com",
-            "ads.google.com", "admob.com",
-            "amazon-adsystem.com", "aax.amazon-adsystem.com", "mads.amazon-adsystem.com",
-            "unityads.unity3d.com", "cdp.cloud.unity3d.com", "config.unityads.unity3d.com",
-            "applovin.com", "applvn.com", "d.applovin.com", "rt.applovin.com",
-            "vungle.com", "ads.api.vungle.com", "events.api.vungle.com",
-            "ironsrc.com", "isprog.com", "supersonicads.com",
-            "inmobi.com", "inmobicdn.net", "chartboost.com", "mopub.com",
-            "adcolony.com", "adc3-launch.adcolony.com", "startappservice.com", "startappexchange.com",
-            "pangle.io", "pangolin-sdk-toutiao.com", "sf16-fe-tos-sg.i18n-pglstatp.com",
-            "criteo.com", "criteo.net", "taboola.com", "outbrain.com", "mgid.com",
-            "pubmatic.com", "rubiconproject.com", "openx.net", "adnxs.com", "casalemedia.com",
-            "smartadserver.com", "advertising.com", "adroll.com", "mediavine.com",
-            "smaato.net", "fyber.com", "inner-active.mobi", "liftoff.io", "mintegral.com",
-            "rayjump.com", "bidswitch.net", "sharethrough.com", "triplelift.com",
-            "indexww.com", "3lift.com", "spotxchange.com", "teads.tv", "yieldmo.com",
-            "adsrvr.org", "adservice.google.co.uk", "ads.microsoft.com", "adsdk.microsoft.com",
-            "ad.doubleclick.net", "adnxs-simple.com", "adtechus.com", "adzerk.net",
-            "contextual.media.net", "smartclip.net", "adition.com", "adform.com", "ads.stickyadstv.com",
-            "adswizz.com", "ad-delivery.net", "admanmedia.com", "adserver.snapads.com",
-            "adtech.yahooinc.com", "adserver.adtech.de",
-            "ads.mopub.com", "mobileads.msn.com", "ads.pubmatic.com", "yieldlab.net",
-            "adtech.de", "adform.net", "revcontent.com", "zemanta.com", "propellerads.com",
-            "popads.net", "popcash.net", "exoclick.com", "juicyads.com", "adsterra.com"
+            "video-ad-stats.googlesyndication.com", "ade.googlesyndication.com",
+            "ad.youtube.com", "ads.youtube.com", "imasdk.googleapis.com",
+            "admob.googleapis.com", "googleads.googleapis.com", "fundingchoicesmessages.google.com",
+            "partnerad.l.google.com", "pagead.l.google.com", "adservice.google.co.in",
+            "adservice.google.co.uk", "ads.google.com", "admob.com", "2mdn.net", "s0.2mdn.net", "s1.2mdn.net",
+            // Amazon / Prime Video / Twitch
+            "ads.amazon.com", "ads.amazon.in", "mads.amazon.com", "mads.amazon.in",
+            "mads-eu.amazon.com", "mads-fe.amazon.com", "amazon-adsystem.amazon.com",
+            "amazon-adsystem.com", "aax.amazon-adsystem.com", "aax-eu.amazon-adsystem.com",
+            "aax-fe.amazon-adsystem.com", "s.amazon-adsystem.com", "c.amazon-adsystem.com",
+            "mads.amazon-adsystem.com", "ads.netflix.com",
+            // Indian OTT & major consumer apps
+            "ads.hotstar.com", "adservice.hotstar.com", "pubads.hotstar.com", "hesads.akamaized.net",
+            "jioads.jio.com", "jioads.akamaized.net", "jioads.ril.com", "rtb.jioads.jio.com",
+            "ads.jiocinema.com", "ad.jiocinema.com",
+            "ads.mxplayer.in", "ad.mxplayer.in",
+            "ads.zee5.com", "adtech.zee5.com",
+            "ads.sonyliv.com", "pubads.sonyliv.com",
+            "ads-router-noneu.truecaller.com", "ads5.truecaller.com", "ads5-noneu.truecaller.com",
+            "ads.glance.com", "ads.sharechat.com", "ads.dailyhunt.in", "ads.flipkart.com",
+            // Spotify ads (playback hosts remain protected)
+            "ads.spotify.com", "ads-fa.spotify.com",
+            // Video & CTV ad servers
+            "springserve.com", "fwmrm.net", "spotx.tv", "spotxcdn.com", "tremorhub.com",
+            "smartclip.tv", "smartclip.net", "aniview.com", "serving-sys.com", "bs.serving-sys.com",
+            // Mobile game & app mediation SDKs
+            "unityads.unity3d.com", "unity3dads.com", "cdp.cloud.unity3d.com",
+            "config.unityads.unity3d.com", "webview.unityads.unity3d.com",
+            "auction.unityads.unity3d.com", "adserver.unityads.unity3d.com",
+            "publisher-config.unityads.unity3d.com",
+            "applovin.com", "applvn.com", "d.applovin.com", "rt.applovin.com", "ms.applovin.com",
+            "prod-a.applovin.com", "prod-mediate-events.applovin.com", "img.applovin.com",
+            "vid.applovin.com", "assets.applovin.com", "d.applvn.com", "ms4.applvn.com",
+            "vungle.com", "vungle.io", "ads.api.vungle.com", "events.api.vungle.com",
+            "adx.ads.vungle.com", "config.vungle.com",
+            "ironsrc.com", "ironsource.mobi", "isprog.com", "supersonicads.com",
+            "init.supersonicads.com", "logs.supersonic.com", "outcome-ssp.supersonicads.com",
+            "inmobi.com", "inmobicdn.net", "inmobi.cn", "config.inmobi.com", "telemetry.sdk.inmobi.com",
+            "chartboost.com", "chartboost.io", "api.chartboost.com", "da.chartboost.com", "live.chartboost.com",
+            "mopub.com", "ads.mopub.com",
+            "adcolony.com", "adcolony.io", "adc3-launch.adcolony.com",
+            "start.io", "startapp.com", "startappservice.com", "startappexchange.com",
+            "init.startappservice.com", "req.startappservice.com", "infoevent.startappservice.com",
+            "pangle.io", "pangle-b.io", "pangolin-sdk-toutiao.com", "pangolin-sdk-toutiao-b.com",
+            "sf16-fe-tos-sg.i18n-pglstatp.com", "sf16-static.i18n-pglstatp.com", "i18n-pglstatp.com",
+            "mintegral.com", "mintegral.net", "mtgglobals.com", "rayjump.com", "rayjump.net", "adx.rayjump.com",
+            "liftoff.io", "liftoff-creatives.io", "moloco.com", "ads.moloco.com", "adsmoloco.com", "cdn-f.adsmoloco.com",
+            "ads.bigo.sg", "api.bigo.sg", "mobilefuse.com", "mfx.mobilefuse.com",
+            "pubnative.net", "hybid.pubnative.net", "appodeal.com", "appodealx.com",
+            "tapjoy.com", "tapjoyads.com", "ogury.com", "presage.io", "ad.presage.io",
+            "greedygame.com", "sdk.greedygame.com", "toponad.com", "anythinktech.com", "tradplusad.com",
+            "superawesome.tv", "kidoz.net", "digitalturbine.com", "fyber.com", "fyber.io", "inner-active.mobi",
+            // Ad networks, SSPs, native & verification
+            "criteo.com", "criteo.net", "taboola.com", "taboolasyndication.com", "trc.taboola.com",
+            "outbrain.com", "outbrainimg.com", "mgid.com", "mgid.net",
+            "adskeeper.com", "adskeeper.co.uk", "moatads.com", "moatpixel.com",
+            "adsafeprotected.com", "doubleverify.com", "tps.doubleverify.com", "iasds01.com",
+            "pubmatic.com", "ads.pubmatic.com", "rubiconproject.com", "openx.net", "adnxs.com",
+            "adnxs-simple.com", "casalemedia.com", "smartadserver.com", "advertising.com",
+            "adroll.com", "mediavine.com", "smaato.net", "bidswitch.net", "sharethrough.com",
+            "triplelift.com", "indexww.com", "3lift.com", "spotxchange.com", "teads.tv", "teads.com",
+            "yieldmo.com", "adsrvr.org", "ads.microsoft.com", "adsdk.microsoft.com", "mobileads.msn.com",
+            "adtechus.com", "adtech.de", "adtech.yahooinc.com", "adserver.adtech.de", "adzerk.net",
+            "media.net", "contextual.media.net", "adservetx.media.net", "adition.com",
+            "adform.com", "adform.net", "ads.stickyadstv.com", "adswizz.com", "ad-delivery.net",
+            "admanmedia.com", "adserver.snapads.com", "yieldlab.net", "gumgum.com", "kargo.com",
+            "amobee.com", "nativo.com", "revcontent.com", "zemanta.com", "propellerads.com",
+            "popads.net", "popcash.net", "exoclick.com", "juicyads.com", "adsterra.com",
+            "an.yandex.ru", "yandexadexchange.net", "atdmt.com", "ad.atdmt.com"
     };
 
     private static final String[] TRACKERS = {
+            // Major app analytics & telemetry
             "analytics.amazon.com", "analytics.youtube.com", "analytics.netflix.com",
-            "sanalytics.disneyplus.com", "collect.media.jio.com", "device-metrics-us.amazon.com",
+            "sanalytics.disneyplus.com", "collect.media.jio.com", "analytics.jio.com",
+            "analytics.mxplayer.in", "analytics.truecaller.com",
+            "device-metrics-us.amazon.com", "device-metrics-us-2.amazon.com",
+            "fls-na.amazon.com", "fls-eu.amazon.com", "fls-fe.amazon.com",
+            "spade.twitch.tv", "countess.twitch.tv",
+            "adeventtracker.spotify.com", "analytics.spotify.com", "bloodhound.spotify.com",
+            "log.spotify.com", "log2.spotify.com", "pixel.spotify.com", "pixel-static.spotify.com",
+            "crashdump.spotify.com",
             "google-analytics.com", "analytics.google.com", "app-measurement.com",
-            "firebase-settings.crashlytics.com", "clarity.ms", "mouseflow.com", "matomo.cloud",
-            "stats.wp.com", "track.hubspot.com", "analytics.amplitude.com",
-            "clevertap.com", "wzrkt.com", "in1.clevertap-prod.com", "sdk.iad-01.braze.com",
-            "adjust.com", "app.adjust.com", "appsflyer.com", "t.appsflyer.com",
-            "mixpanel.com", "api.mixpanel.com",
-            "amplitude.com", "api.amplitude.com", "flurry.com", "data.flurry.com",
-            "scorecardresearch.com", "quantserve.com", "comscore.com", "chartbeat.net",
-            "hotjar.com", "fullstory.com", "segment.io", "api.segment.io",
-            "braze.com", "clevertap-prod.com", "moengage.com",
-            "bugsnag.com", "sentry.io", "newrelic.com", "mobile-collector.newrelic.com",
+            "app-analytics-services.com", "firebase-settings.crashlytics.com", "crashlytics.com",
+            "clarity.ms", "mouseflow.com", "matomo.cloud", "stats.wp.com", "track.hubspot.com",
+            // Attribution & marketing SDKs
+            "clevertap.com", "wzrkt.com", "in1.clevertap-prod.com", "clevertap-prod.com",
+            "braze.com", "sdk.iad-01.braze.com", "moengage.com",
+            "webengage.com", "webengage.co", "c.webengage.com",
+            "adjust.com", "app.adjust.com", "adjust.io", "adjust.net.in", "s2s.adjust.com",
+            "appsflyer.com", "t.appsflyer.com", "appsflyersdk.com", "cdn-settings.appsflyersdk.com",
+            "gcdsdk.appsflyer.com", "launches.appsflyer.com", "conversions.appsflyer.com",
+            "inapps.appsflyer.com", "attr.appsflyer.com",
+            "singular.net", "sdk-api-v1.singular.net", "kochava.com", "control.kochava.com",
+            "tenjin.io", "track.tenjin.com", "localytics.com", "swrve.com", "leanplum.com",
+            "urbanairship.com", "fpjs.io", "bugly.qq.com",
+            "mixpanel.com", "api.mixpanel.com", "amplitude.com", "api.amplitude.com",
+            "analytics.amplitude.com", "flurry.com", "data.flurry.com",
+            "scorecardresearch.com", "quantserve.com", "quantcount.com", "comscore.com",
+            "chartbeat.net", "hotjar.com", "fullstory.com",
+            "segment.io", "api.segment.io", "segment.com", "cdn.segment.com", "api.segment.com",
+            "mparticle.com", "bugsnag.com", "sentry.io", "newrelic.com", "mobile-collector.newrelic.com",
             "omtrdc.net", "demdex.net", "everesttech.net", "bluekai.com", "krxd.net",
             "exelator.com", "rlcdn.com", "tapad.com", "lotame.com", "liveramp.com"
     };
 
     private static final String[] SOCIAL_TRACKER_DOMAINS = {
-            "an.facebook.com", "ads.facebook.com", "pixel.facebook.com",
-            "ads.tiktok.com", "analytics.tiktok.com", "log-va.tiktokv.com", "mon-va.tiktokv.com",
-            "ads.snapchat.com", "tr.snapchat.com", "sc-analytics.appspot.com",
-            "ads.twitter.com", "ads-api.twitter.com", "analytics.twitter.com",
-            "ads.linkedin.com", "px.ads.linkedin.com", "ads.pinterest.com", "trk.pinterest.com",
-            "ads.reddit.com", "events.redditmedia.com", "ads.yahoo.com", "analytics.yahoo.com"
+            "an.facebook.com", "ads.facebook.com", "ad.facebook.com", "pixel.facebook.com",
+            "tr.facebook.com", "analytics.facebook.com", "ads.instagram.com",
+            "ads.tiktok.com", "ads-sg.tiktok.com", "ads-api.tiktok.com", "analytics.tiktok.com",
+            "analytics-sg.tiktok.com", "log.tiktokv.com", "log-va.tiktokv.com",
+            "mon.tiktokv.com", "mon-va.tiktokv.com", "mon-sg.tiktok.com",
+            "log.byteoversea.com", "mon.byteoversea.com", "maliva-mcs.byteoversea.com", "mssdk.byteoversea.com",
+            "ads.snapchat.com", "ads.api.snapchat.com", "tr.snapchat.com",
+            "app-analytics.snapchat.com", "app-analytics-v2.snapchat.com", "sc-analytics.appspot.com",
+            "ads.twitter.com", "ads-api.twitter.com", "ads-twitter.com", "static.ads-twitter.com",
+            "ads-bidder-api.twitter.com", "analytics.twitter.com",
+            "ads.x.com", "ads-api.x.com", "analytics.x.com",
+            "ads.linkedin.com", "px.ads.linkedin.com", "px4.ads.linkedin.com",
+            "ads.pinterest.com", "trk.pinterest.com", "log.pinterest.com", "ct.pinterest.com", "analytics.pinterest.com",
+            "ads.reddit.com", "alb.reddit.com", "events.reddit.com", "d.reddit.com",
+            "events.redditmedia.com", "pixel.redditmedia.com", "w3-reporting.reddit.com",
+            "ads.yahoo.com", "analytics.yahoo.com"
     };
 
     private static final String[] OEM_TELEMETRY_DOMAINS = {
-            "samsungads.com", "smetrics.samsung.com", "ad.samsungadhub.com",
-            "tracking.miui.com", "data.mistat.xiaomi.com", "sdkconfig.ad.xiaomi.com",
-            "api.ad.xiaomi.com", "globalapi.ad.xiaomi.com", "metrics.data.hicloud.com",
-            "logservice.hicloud.com", "ads.heytapmobi.com", "adx.ads.oppomobile.com",
-            "data.ads.oppomobile.com", "open.oneplus.net", "metrics.icloud.com",
-            "iadsdk.apple.com", "advertising.apple.com", "events.data.microsoft.com",
-            "vortex.data.microsoft.com", "telemetry.microsoft.com", "log.umsns.com"
+            // Samsung
+            "samsungads.com", "config.samsungads.com", "events.samsungads.com", "smetrics.samsung.com",
+            "ad.samsungadhub.com", "samsungadhub.com", "ads.samsung.com", "metrics.samsung.com",
+            // Xiaomi / Redmi / Poco (MIUI / HyperOS)
+            "tracking.miui.com", "tracking.india.miui.com", "tracking.intl.miui.com",
+            "adv.sec.miui.com", "adv.sec.intl.miui.com",
+            "data.mistat.xiaomi.com", "data.mistat.india.xiaomi.com", "data.mistat.intl.xiaomi.com",
+            "mistat.xiaomi.com", "ad.xiaomi.com", "ad.intl.xiaomi.com",
+            "sdkconfig.ad.xiaomi.com", "sdkconfig.ad.intl.xiaomi.com",
+            "api.ad.xiaomi.com", "api.ad.intl.xiaomi.com", "globalapi.ad.xiaomi.com",
+            "new.api.ad.xiaomi.com", "log.avlyun.com",
+            // Oppo / Realme / OnePlus (HeyTap)
+            "ads.heytapmobi.com", "adx.ads.heytapmobi.com", "uapi.ads.heytapmobi.com",
+            "adx.ads.oppomobile.com", "data.ads.oppomobile.com", "data-ads.oppomobile.com",
+            "adsfs.oppomobile.com", "ck.ads.oppomobile.com", "i.ads.oppomobile.com",
+            "bdapi-ads.realmemobile.com", "bdapi-in-ads.realmemobile.com",
+            "open.oneplus.net", "analytics.oneplus.cn",
+            // Vivo
+            "adlog.vivo.com.cn", "adreq.vivo.com.cn", "adsdk.vivo.com.cn",
+            "adsstatic.vivo.com.cn", "adxlog.vivo.com.cn", "st-sdk.vivo.com.cn",
+            // Transsion (Tecno / Infinix / itel)
+            "ad.transsion.com", "ads.shalltry.com", "api.shalltry.com", "log.shalltry.com", "metrics.shalltry.com",
+            // Huawei / Apple / Microsoft
+            "metrics.data.hicloud.com", "logservice.hicloud.com",
+            "metrics.icloud.com", "iadsdk.apple.com", "advertising.apple.com",
+            "events.data.microsoft.com", "vortex.data.microsoft.com", "telemetry.microsoft.com", "log.umsns.com"
     };
 
     private static Set<String> set(String... values) { return new HashSet<>(Arrays.asList(values)); }
@@ -185,6 +273,9 @@ final class DomainCatalog {
         for (String key=d;;) {
             if (CORE.contains(key)) return Kind.ESSENTIAL;
             if (CONTENT.contains(key)) return Kind.SHARED;
+            // Honor narrow feed allow exceptions (e.g. @@||5471782.fls.doubleclick.net^|)
+            // before walking up to a broader parent ad domain.
+            if (feed.allow.contains(key)) return Kind.UNKNOWN;
             if (SOCIAL.contains(key)) return Kind.SOCIAL;
             if (TELEMETRY.contains(key)) return Kind.DEVICE;
             if (TRACKING.contains(key)) return Kind.TRACKER;

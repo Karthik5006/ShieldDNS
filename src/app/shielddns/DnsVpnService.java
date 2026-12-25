@@ -239,7 +239,7 @@ public final class DnsVpnService extends VpnService {
         super.onCreate();
         FilterUpdates.init(this);
         System.setProperty("http.keepAlive", "true");
-        System.setProperty("http.maxConnections", "4");
+        System.setProperty("http.maxConnections", "8");
 
         connectivityManager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
         blocklist = new BlocklistManager(this);
@@ -313,8 +313,8 @@ public final class DnsVpnService extends VpnService {
 
             running = true;
             queryPool = new ThreadPoolExecutor(
-                    4, 8, 15L, TimeUnit.SECONDS,
-                    new LinkedBlockingQueue<>(64),
+                    6, 16, 20L, TimeUnit.SECONDS,
+                    new LinkedBlockingQueue<>(128),
                     new ThreadPoolExecutor.AbortPolicy());
             queryPool.allowCoreThreadTimeOut(true);
 

@@ -51,7 +51,7 @@ The response parser checks the transaction ID, question, resource lengths and co
 
 Activity retains at most 150 timeline rows, 128 groups and 100 domains per group. The service builds activity snapshots for the visible Activity screen and skips app attribution when history is off. Installed apps are enumerated when opening App Bypass.
 
-The bundled snapshot has 47,103 ad and 43,046 tracker entries. The two packed ASCII tables and hash slots occupy 2,873,966 bytes on the JVM test. This excludes UI, runtime, networking, cache and transient update allocations.
+The bundled snapshot has 179,584 ad, 43,708 tracker and 188 exact exception entries (EasyList + EasyPrivacy + AdGuard DNS filter). The packed ASCII tables and hash slots occupy 7,365,130 bytes on the JVM test. This excludes UI, runtime, networking, cache and transient update allocations.
 
 ### Design references
 
@@ -64,16 +64,16 @@ The mobile UI and domain index build on earlier ShieldDNS work in commit dee81d4
 
 ## List maintenance
 
-Read [the attribution notice](../assets/FILTERS.txt) for the source URLs, versions and license. The importer accepts unconditional domain anchors, excludes protected hosts and exception conflicts, then deduplicates the categories. Membership is checked at DNS label boundaries. The updater stores both parsed subscriptions and their validators together in a private gzip file. A complete validated pair replaces the in-memory index in one swap.
+Read [the attribution notice](../assets/FILTERS.txt) for the source URLs, versions and licenses (CC BY-SA 3.0 for EasyList/EasyPrivacy and GPL-3.0 for AdGuard DNS filter). The importer accepts only unconditional whole-domain blocking rules (`||domain^`) and stores unconditional exact exceptions (`@@||domain^` or `@@||domain^|`) separately so narrow subdomain exceptions cannot disable parent ad networks. Membership is checked at DNS label boundaries. The updater stores all three parsed subscriptions and their validators together in a private gzip file (`lists/domain-triple.gz`). A complete validated bundle replaces the in-memory index in one swap.
 
-To regenerate the bundled snapshot, download the source lists to easylist.txt and easyprivacy.txt, then run the following commands from the repository root.
+To regenerate the bundled snapshot, download the source lists to `easylist.txt`, `easyprivacy.txt` and `adguard_dns.txt`, then run the following commands from the repository root.
 
 ```bash
 source env.sh
 mkdir -p build/filters
 javac --release 17 -d build/filters src/app/shielddns/{FilterData,DomainCatalog,PackedDomains,InputChecks}.java tools/PackFilters.java
-java -cp build/filters app.shielddns.PackFilters easylist.txt easyprivacy.txt assets/filters.bin
+java -cp build/filters app.shielddns.PackFilters easylist.txt easyprivacy.txt adguard_dns.txt assets/filters.bin
 ./dev test
 ```
 
-When changing the bundled versions, update the version checks in FilterUpdates.java, the Settings date, the attribution notice and the documented counts. Existing 2.4.x rules and preferences keep their keys. The older downloaded lists are superseded by the new subscriptions.
+When changing the bundled versions, update the version floors in `FilterUpdates.java`, the attribution notice in `assets/FILTERS.txt` and the documented counts. Existing rules and preferences keep their keys.

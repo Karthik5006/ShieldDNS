@@ -1,9 +1,21 @@
 ShieldDNS domain list data (filters.bin)
-Adapted from EasyList and EasyPrivacy by The EasyList authors (https://easylist.to/).
-https://easylist.to/easylist/easylist.txt (version 202612170846)
-https://easylist.to/easylist/easyprivacy.txt (version 202612170837)
-Changes by ShieldDNS: extracted unconditional hostname rules, excluded shared
-services and exception conflicts, deduplicated and packaged the two lists.
-The adapted list data, including updates, is available under Creative Commons
-Attribution-ShareAlike 3.0 Unported https://creativecommons.org/licenses/by-sa/3.0/
-Upstream licensing: https://easylist.to/pages/licence.html
+Adapted from:
+1. EasyList by The EasyList authors (https://easylist.to/)
+   https://easylist.to/easylist/easylist.txt (version 202612250829)
+2. EasyPrivacy by The EasyList authors (https://easylist.to/)
+   https://easylist.to/easylist/easyprivacy.txt (version 202612250825)
+   License: Creative Commons Attribution-ShareAlike 3.0 Unported
+   https://creativecommons.org/licenses/by-sa/3.0/
+   Upstream licensing: https://easylist.to/pages/licence.html
+3. AdGuard DNS filter by AdGuard Software Limited
+   https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt (version 202612250811)
+   Homepage: https://github.com/AdguardTeam/AdguardSDNSFilter
+   License: GNU General Public License v3.0 (GPL-3.0)
+   https://github.com/AdguardTeam/AdguardSDNSFilter/blob/master/LICENSE
+
+Changes by ShieldDNS:
+- Extracted unconditional whole-domain blocking rules (||domain^) only.
+- Excluded shared/essential services and stored unconditional exact exceptions
+  (@@||domain^ or @@||domain^|) separately so narrow subdomain exceptions do not
+  disable blocking for parent ad networks.
+- Deduplicated across all three sources and packed into filters.bin.

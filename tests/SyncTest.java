@@ -54,8 +54,8 @@ public class SyncTest {
         FilterTest.rejects(() -> ListSync.read(new ByteArrayInputStream(bytes.toByteArray(),0,bytes.size()-4)));
         FilterData data;
         try(InputStream in=Files.newInputStream(Path.of("assets/filters.bin"))) { data=FilterData.read(in); }
-        int size=((PackedDomains)data.ads).arrayBytes()+((PackedDomains)data.trackers).arrayBytes();
-        assert size<4*1024*1024;
+        int size=((PackedDomains)data.ads).arrayBytes()+((PackedDomains)data.trackers).arrayBytes()+((PackedDomains)data.allow).arrayBytes();
+        assert size<10*1024*1024 : "Packed size too large: "+size;
         DomainCatalog.extra=data;
         for(String d:data.ads) assert data.ads.contains(d);
         for(String d:data.trackers) assert data.trackers.contains(d);

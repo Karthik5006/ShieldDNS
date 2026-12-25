@@ -37,16 +37,16 @@ final class PackedDomains extends AbstractSet<String> {
     // Load directly into the lookup arrays without a temporary HashSet of strings.
     PackedDomains(DataInputStream in) throws IOException {
         count=in.readInt();
-        if (count<10000 || count>250000) throw new IOException("Invalid count");
+        if (count<0 || count>300000) throw new IOException("Invalid count");
         slots=new int[capacity(count)];
-        byte[] buffer=new byte[count*20];
+        byte[] buffer=new byte[Math.max(16, Math.min(FilterData.MAX_BYTES, count*20))];
         int offset=0;
         for (int i=0;i<count;i++) {
             int n=in.readUnsignedShort();
             if (n<3 || n>253 || offset+n+1>FilterData.MAX_BYTES)
                 throw new IOException("Invalid domain length");
             if (offset+1+n>buffer.length)
-                buffer=Arrays.copyOf(buffer,Math.min(FilterData.MAX_BYTES,buffer.length*3/2));
+                buffer=Arrays.copyOf(buffer,Math.min(FilterData.MAX_BYTES,Math.max(offset+1+n,buffer.length*3/2)));
             buffer[offset]=(byte)n;
             in.readFully(buffer,offset+1,n);
             int hash=0;
